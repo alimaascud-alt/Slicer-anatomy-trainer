@@ -439,6 +439,9 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         ur.setContentsMargins(0, 0, 0, 0)
         self.userLabel = qt.QLabel("")
         ur.addWidget(self.userLabel, 1)
+        self.sceneButton = qt.QPushButton("Datafil ...")
+        self.sceneButton.toolTip = "Välj vilken scen (.mrml/.mrb) med dina dataset som laddas när du loggar in"
+        ur.addWidget(self.sceneButton)
         self.logoutButton = qt.QPushButton("Logga ut")
         ur.addWidget(self.logoutButton)
         acc.addWidget(self.userRow)
@@ -552,6 +555,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.loginButton.connect("clicked()", self.onLogin)
         self.userCombo.lineEdit().connect("returnPressed()", self.onLogin)
         self.logoutButton.connect("clicked()", self.onLogout)
+        self.sceneButton.connect("clicked()", self.onChooseScene)
         self.newSessionButton.connect("clicked()", self.onNewSession)
         self.openSessionButton.connect("clicked()", self.onOpenSession)
         self.sessionTree.connect("itemDoubleClicked(QTreeWidgetItem*,int)", lambda item, col: self.onOpenSession())
@@ -578,6 +582,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.shortcuts.append(sc)
 
         self.addObserver(slicer.mrmlScene, slicer.mrmlScene.EndCloseEvent, self.onSceneClosed)
+        self.addObserver(slicer.mrmlScene, slicer.mrmlScene.EndImportEvent, self.onSceneImported)
 
         self.syncVolumeSelectorToViews()
         self.migrateOldNodes()
@@ -998,11 +1003,104 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         os.makedirs(os.path.join(self.accountsDir(), name, "sessioner"), exist_ok=True)
         self.user = name
         qt.QSettings().setValue("BV4Strukturer/lastUser", name)
-        self.startNewSession(clear=False)
-        self.refreshSessions()
         self.updateAccountUi()
-        self.statusLabel.setText("Klicka på en struktur för att placera den.")
-        self.scheduleSave()
+        loaded = self.autoLoadScene()
+        sessions = self.readSessions()
+        if sessions:
+            self.openSessionById(sessions[0]["id"])
+        else:
+            self.startNewSession(clear=False)
+            self.refreshSessions()
+            self.scheduleSave()
+        if not loaded and not self.hasVolumes():
+            self.statusLabel.setText(
+                "Ingen bild laddad. Klicka på <b>Datafil ...</b> och välj din scen (t.ex. open_me.mrml), "
+                "så laddas den automatiskt varje gång du loggar in.")
+
+    # ------------------------------------------------------------ datafil
+    def accountFile(self):
+        return os.path.join(self.accountsDir(), self.user, "konto.json")
+
+    def readAccount(self):
+        try:
+            with open(self.accountFile(), encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def writeAccount(self, data):
+        with open(self.accountFile(), "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+
+    def rememberScene(self, path):
+        if not self.user or not path:
+            return
+        acc = self.readAccount()
+        if acc.get("scen") != path:
+            acc["scen"] = path
+            self.writeAccount(acc)
+
+    @staticmethod
+    def hasVolumes():
+        for cls in ("vtkMRMLScalarVolumeNode", "vtkMRMLVectorVolumeNode"):
+            for n in slicer.util.getNodesByClass(cls):
+                if not n.IsA("vtkMRMLLabelMapVolumeNode"):
+                    return True
+        return False
+
+    def loadSceneFile(self, path):
+        self.statusLabel.setText("Laddar %s ..." % os.path.basename(path))
+        slicer.app.processEvents()
+        try:
+            slicer.util.loadScene(path)
+        except Exception as e:
+            slicer.util.errorDisplay("Kunde inte ladda %s: %s" % (path, e))
+            return False
+        self.afterSceneLoaded()
+        return True
+
+    def autoLoadScene(self):
+        if self.hasVolumes():
+            self.rememberScene(slicer.mrmlScene.GetURL())
+            return False
+        path = self.readAccount().get("scen")
+        if not path:
+            return False
+        if not os.path.exists(path):
+            self.statusLabel.setText("Hittar inte datafilen %s. Välj den igen med <b>Datafil ...</b>." % path)
+            return False
+        return self.loadSceneFile(path)
+
+    def afterSceneLoaded(self):
+        self.syncVolumeSelectorToViews()
+        if self.volumeSelector.currentNode() is None and self.volumeSelector.nodeCount() > 0:
+            self.volumeSelector.setCurrentNode(self.volumeSelector.nodeFromIndex(0))
+        self.migrateOldNodes()
+        self.observeNode(self.markupsNode())
+        self.updateVisibility()
+        self.refreshMarks()
+
+    def onSceneImported(self, caller, event):
+        self.rememberScene(slicer.mrmlScene.GetURL())
+        self.afterSceneLoaded()
+
+    def onChooseScene(self):
+        start = self.readAccount().get("scen") or os.path.join(os.path.expanduser("~"), "Downloads")
+        path = qt.QFileDialog.getOpenFileName(None, "Välj scen med dina dataset", start,
+                                              "Slicer-scen (*.mrml *.mrb)")
+        if not path:
+            return
+        self.rememberScene(path)
+        if self.hasVolumes():
+            self.statusLabel.setText("Sparat. <b>%s</b> laddas nästa gång du loggar in." % os.path.basename(path))
+            return
+        if self.loadSceneFile(path) and self.session:
+            sid = self.session.get("id")
+            if sid and os.path.exists(self.sessionPath(sid)):
+                self.openSessionById(sid)
+            else:
+                self.statusLabel.setText("Laddat <b>%s</b>. Den laddas automatiskt nästa gång du loggar in."
+                                         % os.path.basename(path))
 
     def onLogout(self):
         self.flushSave()
@@ -1137,8 +1235,10 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
     def onOpenSession(self):
         sid = self.selectedSessionId()
-        if not sid:
-            return
+        if sid:
+            self.openSessionById(sid)
+
+    def openSessionById(self, sid):
         try:
             with open(self.sessionPath(sid), encoding="utf-8") as f:
                 data = json.load(f)
