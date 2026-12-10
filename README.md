@@ -26,7 +26,7 @@ Modulen fungerar med vilka bilder som helst som går att öppna i Slicer, till e
 - Sessionerna sparar vilken bild varje markering hör till.
 
 ## Använda
-- Välj **Modul 1–2** eller **Modul 3** överst. Områdena (Blood vessels, Meninges ...) fälls ut med ett klick.
+- Välj **Modul 1–2**, **Modul 3** eller **Modul 4** överst. Områdena (Blood vessels, Meninges ...) fälls ut med ett klick.
 - Klicka på en struktur så får musen en markering. Klicka sedan i en 2D- eller 3D-vy. Högerklick eller Esc avbryter.
 - ✓ visar vilka strukturer som är utlagda. Siffran efter området visar hur många av områdets strukturer som är klara.
 - Dubbelklick eller **Hoppa till** centrerar vyerna på markeringen. **Ta bort** tar bort den.

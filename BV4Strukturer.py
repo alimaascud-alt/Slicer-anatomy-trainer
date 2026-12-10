@@ -369,6 +369,57 @@ STRUKTURER = json.loads(r'''{
    "basis pontis",
    "Tegmentum pontis"
   ]
+ },
+ "Modul 4": {
+  "Blood vessels": [
+   "a. basilaris"
+  ],
+  "Deep nuclei": [
+   "gyrus dentatus",
+   "substantia innominata",
+   "Pes hippocampi"
+  ],
+  "Cortex cerebri": [
+   "area Broca",
+   "area Wernicke",
+   "Uncus"
+  ],
+  "Diencephalon": [
+   "epithalamus",
+   "hypophysis",
+   "Habenula",
+   "Adhesio interthalamica",
+   "Pulvinar",
+   "stria medullaris thalami",
+   "glandula pinealis",
+   "Eminentia mediana",
+   "Tuber cinereum",
+   "Lamina medullaris interna thalami"
+  ],
+  "Pons": [
+   "striae medullares ventriculi quarti",
+   "Nucleus caeruleus / Locus coeruleus",
+   "Eminentia medialis",
+   "Sulcus medianus"
+  ],
+  "Medulla oblongata": [
+   "oliva"
+  ],
+  "Mesencephalon": [
+   "nucleus raphes dorsalis"
+  ],
+  "Spinal cord": [
+   "funiculus lateralis"
+  ],
+  "White matter": [
+   "Fornix",
+   "Fimbria",
+   "Fasciculus longitudinalis superior",
+   "Fasciculus longitudinalis inferior",
+   "cingulum",
+   "Fasciculus uncinatus",
+   "fasciculus arcuatus"
+  ]
  }
 }''')
 
@@ -447,8 +498,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         acc.addWidget(self.userRow)
 
         self.sessionTree = qt.QTreeWidget()
-        self.sessionTree.setColumnCount(4)
-        self.sessionTree.setHeaderLabels(["Session", "Bilder", "M1–2", "M3"])
+        self.sessionTree.setHeaderLabels(["Session", "Bilder"] + [m.replace("Modul ", "M") for m in STRUKTURER])
         self.sessionTree.setRootIsDecorated(False)
         self.sessionTree.setMinimumHeight(140)
         self.sessionTree.header().setSectionResizeMode(0, qt.QHeaderView.ResizeToContents)
@@ -1252,7 +1302,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             pts = s.get("punkter", {})
             bilder = sorted(set(p.get("bild") or s.get("bild", "") for v in pts.values() for p in v))
             item.setText(1, ", ".join(b for b in bilder if b))
-            for col, modul in enumerate(modules[:2], start=2):
+            for col, modul in enumerate(modules, start=2):
                 total = sum(len(v) for v in STRUKTURER[modul].values())
                 uniq = len(set(p["namn"] for p in pts.get(modul, [])))
                 item.setText(col, "%d/%d" % (uniq, total))
