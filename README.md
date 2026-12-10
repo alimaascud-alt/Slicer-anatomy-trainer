@@ -13,6 +13,7 @@ En Slicer-modul som visar strukturlistan (BV4HT26) per modul och område i sidop
 - Varje gång du lägger ut, flyttar eller tar bort en markering sparas den aktiva sessionen automatiskt. Sessionen innehåller båda modulerna och namnet på bilden du arbetade i.
 - Sessionslistan visar alla dina sessioner med datum, bild och hur många strukturer du har lagt ut per modul. Dubbelklicka (eller **Öppna**) för att gå igenom en session. Markeringarna laddas in igen och bilden väljs om den finns i scenen.
 - **Ny session** börjar om med tomma listor. **Radera** tar bort vald session.
+- Kontot kommer ihåg din datafil (scenen med dataseten, t.ex. `open_me.mrml`). Välj den en gång med **Datafil ...**, eller ladda scenen via File > Load Scene medan du är inloggad. Därefter laddas den automatiskt när du loggar in, och din senaste session öppnas.
 - Allt sparas lokalt i `BV4Slicer/konton/<namn>/sessioner/` bredvid modulfilen.
 
 ## Flera bilder (dataset)
