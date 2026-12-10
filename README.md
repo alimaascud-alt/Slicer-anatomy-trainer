@@ -8,12 +8,19 @@ En Slicer-modul som visar strukturlistan (BV4HT26) per modul och område i sidop
 3. Under **Additional module paths**, klicka på **>>** och sedan **Add**. Välj mappen och starta om Slicer.
 4. Modulen heter **BV4 Strukturer** och ligger under kategorin **BV4**. Du kan också söka efter den med förstoringsglaset.
 
+## Konto och sessioner
+- Överst i modulen väljer du ditt konto, eller skriver ett nytt namn, och klickar på **Logga in**. Strukturlistan låses upp först efter inloggning.
+- Varje gång du lägger ut, flyttar eller tar bort en markering sparas den aktiva sessionen automatiskt. Sessionen innehåller båda modulerna och namnet på bilden du arbetade i.
+- Sessionslistan visar alla dina sessioner med datum, bild och hur många strukturer du har lagt ut per modul. Dubbelklicka (eller **Öppna**) för att gå igenom en session. Markeringarna laddas in igen och bilden väljs om den finns i scenen.
+- **Ny session** börjar om med tomma listor. **Radera** tar bort vald session.
+- Allt sparas lokalt i `BV4Slicer/konton/<namn>/sessioner/` bredvid modulfilen.
+
 ## Använda
 - Välj **Modul 1–2** eller **Modul 3** överst. Områdena (Blood vessels, Meninges ...) fälls ut med ett klick.
 - Klicka på en struktur så får musen en markering. Klicka sedan i en 2D- eller 3D-vy. Högerklick eller Esc avbryter.
 - ✓ visar vilka strukturer som är utlagda. Siffran efter området visar hur många av områdets strukturer som är klara.
 - Dubbelklick eller **Hoppa till** centrerar vyerna på markeringen. **Ta bort** tar bort den.
 - **Dölj namnen i vyerna** tar bort etiketterna så att du kan öva och sedan kontrollera dig själv.
-- Varje modul får en egen markeringslista ("BV4 Modul 3", "BV4 Modul 1–2"). **Spara markeringar** skriver listan till en `.mrk.json`, och **Ladda markeringar** läser in den igen. Markeringarna följer också med när du sparar scenen.
+- Varje modul får en egen markeringslista ("BV4 Modul 3", "BV4 Modul 1–2"). **Exportera fil** skriver listan till en `.mrk.json`, och **Importera fil** läser in en sådan. Markeringarna följer också med när du sparar scenen.
 
 Strukturerna kommer från `terminsplan/m3_strukturer.json` och `m12_strukturer.json` (grenen `terminsplan-utan-bv3`).
