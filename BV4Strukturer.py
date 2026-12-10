@@ -585,6 +585,10 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.addObserver(slicer.mrmlScene, slicer.mrmlScene.EndImportEvent, self.onSceneImported)
         self.addObserver(slicer.mrmlScene, slicer.mrmlScene.StartCloseEvent, lambda caller, event: self.flushSave())
         slicer.app.connect("aboutToQuit()", self.flushSave)
+        try:
+            slicer.app.ioManager().connect("newFileLoaded(qSlicerIO::IOProperties)", self.onFileLoaded)
+        except Exception:
+            pass
 
         self.syncVolumeSelectorToViews()
         self.migrateOldNodes()
@@ -1037,8 +1041,14 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         with open(self.accountFile(), "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=1)
 
+    @staticmethod
+    def isTempPath(path):
+        # En .mrb packas upp i en tillfällig mapp som försvinner när Slicer stängs
+        p = (path or "").replace("\\", "/")
+        return "/SlicerIO/" in p or "/Caches/" in p or "/_tmp" in p
+
     def rememberScene(self, path):
-        if not self.user or not path:
+        if not self.user or not path or self.isTempPath(path):
             return
         acc = self.readAccount()
         if acc.get("scen") != path:
@@ -1069,7 +1079,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.rememberScene(slicer.mrmlScene.GetURL())
             return False
         path = self.readAccount().get("scen")
-        if not path:
+        if not path or self.isTempPath(path):
             return False
         if not os.path.exists(path):
             self.statusLabel.setText("Hittar inte datafilen %s. Välj den igen med <b>Datafil ...</b>." % path)
@@ -1085,6 +1095,16 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.updateVisibility()
         self.refreshMarks()
 
+    def onFileLoaded(self, props):
+        try:
+            name = props.get("fileName") if hasattr(props, "get") else None
+        except Exception:
+            name = None
+        if isinstance(name, (list, tuple)):
+            name = name[0] if name else None
+        if name and str(name).lower().endswith((".mrb", ".mrml")):
+            self.rememberScene(str(name))
+
     def onSceneImported(self, caller, event):
         self.rememberScene(slicer.mrmlScene.GetURL())
         self.afterSceneLoaded()
@@ -1095,7 +1115,9 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                                               "Slicer-scen (*.mrml *.mrb)")
         if not path:
             return
-        self.rememberScene(path)
+        acc = self.readAccount()
+        acc["scen"] = path
+        self.writeAccount(acc)
         if self.hasVolumes():
             self.statusLabel.setText("Sparat. <b>%s</b> laddas nästa gång du loggar in." % os.path.basename(path))
             return
@@ -1186,7 +1208,8 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if not any(pts.values()) and not os.path.exists(path):
             return
         self.session["punkter"] = pts
-        self.session["bild"] = self.currentImageName()
+        if self.currentVolume() is not None:
+            self.session["bild"] = self.currentImageName()
         self.session["andrad"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
