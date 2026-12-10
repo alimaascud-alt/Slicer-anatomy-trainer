@@ -2,6 +2,8 @@
 
 En Slicer-modul som visar strukturlistan (BV4HT26) per modul och område i sidopanelen. Du klickar på ett namn, till exempel *falx cerebri*, och klickar sedan i en vy. Då hamnar en markering med strukturens namn där. Klickar du på samma namn igen flyttas markeringen till nästa ställe du klickar på.
 
+Modulen fungerar med vilka bilder som helst som går att öppna i Slicer, till exempel MR, CT eller egna dataset i en `.mrb`/`.mrml`-scen. Inga bilder följer med i repot.
+
 ## Installera (en gång)
 1. Lägg `BV4Strukturer.py` i en egen mapp, till exempel `~/Documents/BV4Slicer/`.
 2. Öppna Slicer och gå till **Slicer > Settings** (Mac) eller **Edit > Application Settings**, sedan **Modules**.
@@ -31,4 +33,7 @@ En Slicer-modul som visar strukturlistan (BV4HT26) per modul och område i sidop
 - **Dölj namnen i vyerna** tar bort etiketterna så att du kan öva och sedan kontrollera dig själv.
 - Varje modul får en egen markeringslista ("BV4 Modul 3", "BV4 Modul 1–2"). **Exportera fil** skriver listan till en `.mrk.json`, och **Importera fil** läser in en sådan. Markeringarna följer också med när du sparar scenen.
 
-Strukturerna kommer från `terminsplan/m3_strukturer.json` och `m12_strukturer.json` (grenen `terminsplan-utan-bv3`).
+Strukturerna kommer från kursens strukturlista BV4HT26 (Canvas, KI) och ligger inbäddade i `BV4Strukturer.py`.
+
+## Uppdatera
+Har du klonat repot med `git clone` hämtar du nya versioner med `git pull` och startar om Slicer. Dina konton och sessioner ligger i `konton/`, som git inte rör.
