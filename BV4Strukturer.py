@@ -7,8 +7,10 @@ strukturnamn, sa far musen en markering. Klicka i en vy (2D eller 3D) for att
 lagga ut den. Klickar du pa samma namn igen flyttas markeringen till dit du
 klickar nasta gang.
 """
+import datetime
 import json
 import os
+import re
 
 import ctk
 import qt
@@ -397,14 +399,82 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.pendingCategory = None
         self.observedNode = None
         self.updatingTree = False
+        self.user = None
+        self.session = None
+        self.loadingSession = False
+        self.saveTimer = None
 
     # ------------------------------------------------------------------ UI
     def setup(self):
         ScriptedLoadableModuleWidget.setup(self)
 
+        self.saveTimer = qt.QTimer()
+        self.saveTimer.setSingleShot(True)
+        self.saveTimer.setInterval(800)
+        self.saveTimer.connect("timeout()", self.saveSession)
+
+        # ---- Konto och sessioner
+        accBox = ctk.ctkCollapsibleButton()
+        accBox.text = "Konto och sessioner"
+        self.layout.addWidget(accBox)
+        acc = qt.QVBoxLayout(accBox)
+
+        self.loginRow = qt.QWidget()
+        lr = qt.QHBoxLayout(self.loginRow)
+        lr.setContentsMargins(0, 0, 0, 0)
+        lr.addWidget(qt.QLabel("Konto:"))
+        self.userCombo = qt.QComboBox()
+        self.userCombo.editable = True
+        self.userCombo.toolTip = "Välj ditt konto eller skriv ett nytt namn"
+        lr.addWidget(self.userCombo, 1)
+        self.loginButton = qt.QPushButton("Logga in")
+        lr.addWidget(self.loginButton)
+        acc.addWidget(self.loginRow)
+
+        self.userRow = qt.QWidget()
+        ur = qt.QHBoxLayout(self.userRow)
+        ur.setContentsMargins(0, 0, 0, 0)
+        self.userLabel = qt.QLabel("")
+        ur.addWidget(self.userLabel, 1)
+        self.logoutButton = qt.QPushButton("Logga ut")
+        ur.addWidget(self.logoutButton)
+        acc.addWidget(self.userRow)
+
+        self.sessionTree = qt.QTreeWidget()
+        self.sessionTree.setColumnCount(4)
+        self.sessionTree.setHeaderLabels(["Session", "Bild", "M1–2", "M3"])
+        self.sessionTree.setRootIsDecorated(False)
+        self.sessionTree.setMinimumHeight(140)
+        self.sessionTree.header().setSectionResizeMode(0, qt.QHeaderView.ResizeToContents)
+        self.sessionTree.header().setSectionResizeMode(1, qt.QHeaderView.Stretch)
+        acc.addWidget(self.sessionTree)
+
+        sr = qt.QHBoxLayout()
+        self.newSessionButton = qt.QPushButton("Ny session")
+        self.openSessionButton = qt.QPushButton("Öppna")
+        self.openSessionButton.toolTip = "Öppna vald session (dubbelklick fungerar också)"
+        self.deleteSessionButton = qt.QPushButton("Radera")
+        sr.addWidget(self.newSessionButton)
+        sr.addWidget(self.openSessionButton)
+        sr.addWidget(self.deleteSessionButton)
+        acc.addLayout(sr)
+
+        self.sessionLabel = qt.QLabel("")
+        self.sessionLabel.setWordWrap(True)
+        acc.addWidget(self.sessionLabel)
+
+        self.loginButton.connect("clicked()", self.onLogin)
+        self.userCombo.lineEdit().connect("returnPressed()", self.onLogin)
+        self.logoutButton.connect("clicked()", self.onLogout)
+        self.newSessionButton.connect("clicked()", self.onNewSession)
+        self.openSessionButton.connect("clicked()", self.onOpenSession)
+        self.sessionTree.connect("itemDoubleClicked(QTreeWidgetItem*,int)", lambda item, col: self.onOpenSession())
+        self.deleteSessionButton.connect("clicked()", self.onDeleteSession)
+
         box = ctk.ctkCollapsibleButton()
         box.text = "Strukturlista"
         self.layout.addWidget(box)
+        self.strukturBox = box
         form = qt.QVBoxLayout(box)
 
         row = qt.QHBoxLayout()
@@ -447,8 +517,8 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         form.addWidget(self.hideLabelsCheck)
 
         fileRow = qt.QHBoxLayout()
-        self.saveButton = qt.QPushButton("Spara markeringar ...")
-        self.loadButton = qt.QPushButton("Ladda markeringar ...")
+        self.saveButton = qt.QPushButton("Exportera fil ...")
+        self.loadButton = qt.QPushButton("Importera fil ...")
         fileRow.addWidget(self.saveButton)
         fileRow.addWidget(self.loadButton)
         form.addLayout(fileRow)
@@ -469,9 +539,251 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.addObserver(slicer.mrmlScene, slicer.mrmlScene.EndCloseEvent, self.onSceneClosed)
 
         self.onModuleChanged()
+        self.fillUsers()
+        self.updateAccountUi()
 
     def cleanup(self):
+        if self.saveTimer and self.saveTimer.isActive():
+            self.saveTimer.stop()
+            self.saveSession()
         self.removeObservers()
+
+    # ------------------------------------------------------------ konton
+    @staticmethod
+    def accountsDir():
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), "konton")
+
+    def sessionsDir(self):
+        return os.path.join(self.accountsDir(), self.user, "sessioner")
+
+    def fillUsers(self):
+        d = self.accountsDir()
+        users = sorted(n for n in os.listdir(d) if os.path.isdir(os.path.join(d, n))) if os.path.isdir(d) else []
+        last = qt.QSettings().value("BV4Strukturer/lastUser") or ""
+        self.userCombo.clear()
+        for u in users:
+            self.userCombo.addItem(u)
+        if last in users:
+            self.userCombo.setCurrentIndex(users.index(last))
+        elif not users:
+            self.userCombo.setEditText("")
+
+    def updateAccountUi(self):
+        loggedIn = self.user is not None
+        self.loginRow.setVisible(not loggedIn)
+        self.userRow.setVisible(loggedIn)
+        self.sessionTree.setVisible(loggedIn)
+        for b in (self.newSessionButton, self.openSessionButton, self.deleteSessionButton):
+            b.setVisible(loggedIn)
+        self.sessionLabel.setVisible(loggedIn)
+        self.strukturBox.enabled = loggedIn
+        if loggedIn:
+            self.userLabel.setText("Inloggad som <b>%s</b>" % self.user)
+        else:
+            self.statusLabel.setText("Logga in för att börja. Allt du lägger ut sparas automatiskt i ditt konto.")
+
+    def onLogin(self):
+        name = re.sub(r"[^\w\- ]", "", (self.userCombo.currentText or ""), flags=re.UNICODE).strip()
+        if not name:
+            slicer.util.warningDisplay("Skriv ett namn för kontot.")
+            return
+        os.makedirs(os.path.join(self.accountsDir(), name, "sessioner"), exist_ok=True)
+        self.user = name
+        qt.QSettings().setValue("BV4Strukturer/lastUser", name)
+        self.startNewSession(clear=False)
+        self.refreshSessions()
+        self.updateAccountUi()
+        self.statusLabel.setText("Klicka på en struktur för att placera den.")
+
+    def onLogout(self):
+        self.flushSave()
+        self.cancelPlacing()
+        self.clearAllNodes()
+        self.user = None
+        self.session = None
+        self.sessionTree.clear()
+        self.fillUsers()
+        self.updateAccountUi()
+
+    # ------------------------------------------------------------ sessioner
+    def backgroundVolumeName(self):
+        try:
+            lm = slicer.app.layoutManager()
+            vid = lm.sliceWidget("Red").sliceLogic().GetSliceCompositeNode().GetBackgroundVolumeID()
+            node = slicer.mrmlScene.GetNodeByID(vid) if vid else None
+            return node.GetName() if node else ""
+        except Exception:
+            return ""
+
+    def clearAllNodes(self):
+        self.loadingSession = True
+        try:
+            for modul in STRUKTURER:
+                node = self.markupsNode(create=False, modul=modul)
+                if node:
+                    node.RemoveAllControlPoints()
+        finally:
+            self.loadingSession = False
+        self.refreshMarks()
+
+    def startNewSession(self, clear=True):
+        self.flushSave()
+        if clear:
+            self.cancelPlacing()
+            self.clearAllNodes()
+        now = datetime.datetime.now()
+        self.session = {
+            "id": now.strftime("%Y-%m-%d_%H%M%S"),
+            "skapad": now.strftime("%Y-%m-%d %H:%M"),
+            "bild": self.backgroundVolumeName(),
+            "punkter": {},
+        }
+        self.updateSessionLabel()
+
+    def onNewSession(self):
+        self.startNewSession(clear=True)
+        self.refreshSessions()
+
+    def sessionPath(self, sid):
+        return os.path.join(self.sessionsDir(), sid + ".json")
+
+    def collectPoints(self):
+        out = {}
+        pos = [0.0, 0.0, 0.0]
+        for modul in STRUKTURER:
+            node = self.markupsNode(create=False, modul=modul)
+            pts = []
+            if node:
+                for i in range(node.GetNumberOfControlPoints()):
+                    if node.GetNthControlPointPositionStatus(i) != node.PositionDefined:
+                        continue
+                    node.GetNthControlPointPosition(i, pos)
+                    pts.append({"namn": node.GetNthControlPointLabel(i),
+                                "omrade": node.GetNthControlPointDescription(i),
+                                "ras": [round(pos[0], 2), round(pos[1], 2), round(pos[2], 2)]})
+            out[modul] = pts
+        return out
+
+    def scheduleSave(self):
+        if self.user and self.session and not self.loadingSession and self.saveTimer:
+            self.saveTimer.start()
+
+    def flushSave(self):
+        if self.saveTimer and self.saveTimer.isActive():
+            self.saveTimer.stop()
+            self.saveSession()
+
+    def saveSession(self):
+        if not self.user or not self.session or self.loadingSession:
+            return
+        pts = self.collectPoints()
+        path = self.sessionPath(self.session["id"])
+        if not any(pts.values()) and not os.path.exists(path):
+            return
+        self.session["punkter"] = pts
+        if not self.session.get("bild"):
+            self.session["bild"] = self.backgroundVolumeName()
+        self.session["andrad"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.session, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+        self.updateSessionLabel()
+        self.refreshSessions()
+
+    def updateSessionLabel(self):
+        if not self.session:
+            self.sessionLabel.setText("")
+            return
+        self.sessionLabel.setText("Aktiv session: <b>%s</b> (sparas automatiskt)" % self.session["skapad"])
+
+    def readSessions(self):
+        d = self.sessionsDir()
+        res = []
+        if os.path.isdir(d):
+            for fn in os.listdir(d):
+                if fn.endswith(".json"):
+                    try:
+                        with open(os.path.join(d, fn), encoding="utf-8") as f:
+                            res.append(json.load(f))
+                    except Exception:
+                        pass
+        res.sort(key=lambda s: s.get("id", ""), reverse=True)
+        return res
+
+    def refreshSessions(self):
+        if not self.user:
+            return
+        self.sessionTree.clear()
+        modules = list(STRUKTURER)
+        for s in self.readSessions():
+            item = qt.QTreeWidgetItem(self.sessionTree)
+            label = s.get("skapad", s.get("id", ""))
+            if self.session and s.get("id") == self.session.get("id"):
+                label += "  (aktiv)"
+            item.setText(0, label)
+            item.setText(1, s.get("bild", ""))
+            pts = s.get("punkter", {})
+            for col, modul in enumerate(modules[:2], start=2):
+                total = sum(len(v) for v in STRUKTURER[modul].values())
+                item.setText(col, "%d/%d" % (len(pts.get(modul, [])), total))
+            item.setData(0, NAME_ROLE, s.get("id"))
+            item.setToolTip(0, "Senast ändrad: %s" % s.get("andrad", "-"))
+
+    def selectedSessionId(self):
+        item = self.sessionTree.currentItem()
+        return item.data(0, NAME_ROLE) if item else None
+
+    def onOpenSession(self):
+        sid = self.selectedSessionId()
+        if not sid:
+            return
+        try:
+            with open(self.sessionPath(sid), encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception as e:
+            slicer.util.errorDisplay("Kunde inte öppna sessionen: %s" % e)
+            return
+        self.flushSave()
+        self.cancelPlacing()
+        self.loadingSession = True
+        try:
+            for modul in STRUKTURER:
+                node = self.markupsNode(create=True, modul=modul)
+                node.RemoveAllControlPoints()
+                for p in data.get("punkter", {}).get(modul, []):
+                    k = node.AddControlPoint(vtk.vtkVector3d(*p["ras"]), p["namn"])
+                    node.SetNthControlPointDescription(k, p.get("omrade", ""))
+        finally:
+            self.loadingSession = False
+        self.session = data
+        bild = data.get("bild")
+        vol = slicer.mrmlScene.GetFirstNodeByName(bild) if bild else None
+        if vol is not None and vol.IsA("vtkMRMLScalarVolumeNode"):
+            slicer.util.setSliceViewerLayers(background=vol)
+        # visa den modul som har flest punkter
+        pts = data.get("punkter", {})
+        best = max(STRUKTURER, key=lambda m: len(pts.get(m, [])))
+        if len(pts.get(best, [])) and best != self.currentModule():
+            self.moduleCombo.setCurrentIndex(list(STRUKTURER).index(best))
+        self.refreshMarks()
+        self.refreshSessions()
+        self.updateSessionLabel()
+        n = sum(len(v) for v in pts.values())
+        self.statusLabel.setText("Öppnade sessionen %s med %d markeringar. Dubbelklicka på en bockad struktur för att hoppa dit." % (data.get("skapad", sid), n))
+
+    def onDeleteSession(self):
+        sid = self.selectedSessionId()
+        if not sid:
+            return
+        if not slicer.util.confirmYesNoDisplay("Radera sessionen %s? Det går inte att ångra." % sid):
+            return
+        path = self.sessionPath(sid)
+        if os.path.exists(path):
+            os.remove(path)
+        if self.session and self.session.get("id") == sid:
+            self.startNewSession(clear=True)
+        self.refreshSessions()
 
     def enter(self):
         self.observeNode(self.markupsNode())
@@ -481,8 +793,8 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
     def currentModule(self):
         return self.moduleCombo.currentText
 
-    def markupsNode(self, create=True):
-        name = NODE_PREFIX + self.currentModule()
+    def markupsNode(self, create=True, modul=None):
+        name = NODE_PREFIX + (modul or self.currentModule())
         node = slicer.mrmlScene.GetFirstNodeByName(name)
         if node is None and create:
             node = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsFiducialNode", name)
@@ -612,6 +924,8 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.statusLabel.setText("Klicka på en struktur för att placera den.")
 
     def onPointDefined(self, caller, event):
+        if self.loadingSession:
+            return
         node = caller
         if not self.pendingName:
             self.refreshMarks()
@@ -630,9 +944,13 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.pendingCategory = None
         self.statusLabel.setText("Lagt ut: <b>%s</b>" % name)
         self.refreshMarks()
+        self.scheduleSave()
 
     def onPointsChanged(self, caller, event):
+        if self.loadingSession:
+            return
         self.refreshMarks()
+        self.scheduleSave()
 
     # ------------------------------------------------------------ buttons
     def selectedName(self):
@@ -664,6 +982,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             node.RemoveNthControlPoint(i)
         self.statusLabel.setText("Borttagen: <b>%s</b>" % name)
         self.refreshMarks()
+        self.scheduleSave()
 
     def onHideLabels(self, hide):
         node = self.markupsNode(create=False)
@@ -707,9 +1026,13 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         slicer.mrmlScene.RemoveNode(loaded)
         self.statusLabel.setText("Laddat %s" % os.path.basename(path))
         self.refreshMarks()
+        self.scheduleSave()
 
     def onSceneClosed(self, caller, event):
         self.observedNode = None
         self.pendingName = None
+        if self.user:
+            self.startNewSession(clear=False)
+            self.refreshSessions()
         self.observeNode(self.markupsNode())
         self.refreshMarks()
