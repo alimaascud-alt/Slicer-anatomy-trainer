@@ -1,4 +1,4 @@
-# BV4 Strukturer i 3D Slicer
+# Anatomi Strukturer i 3D Slicer
 
 En Slicer-modul som visar en strukturlista per modul och område i sidopanelen. Du klickar på ett namn, till exempel *falx cerebri*, och klickar sedan i en vy. Då hamnar en markering med strukturens namn där. Klickar du på samma namn igen flyttas markeringen till nästa ställe du klickar på.
 
