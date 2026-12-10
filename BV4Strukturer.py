@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 """
-BV4 Strukturer - 3D Slicer-modul for att ova pa strukturlistan i BV4 (KI, HT26).
+BV4 Strukturer - 3D Slicer-modul för att öva på strukturlistan i BV4 (KI, HT26).
 
-Sidopanelen visar strukturlistan per modul och omrade. Klicka pa ett
-strukturnamn, sa far musen en markering. Klicka i en vy (2D eller 3D) for att
-lagga ut den. Klickar du pa samma namn igen flyttas markeringen till dit du
-klickar nasta gang.
+- Logga in på ett konto. Allt du gör sparas automatiskt i sessioner.
+- Välj bild (dataset) överst och bläddra mellan dem. Varje markering hör till
+  det dataset den lades ut i, eftersom dataseten inte ligger i samma koordinater.
+- Klicka på ett strukturnamn och sedan i en vy för att lägga ut markeringen.
+  Klicka på namnet igen för att flytta den.
 """
 import datetime
 import json
@@ -371,9 +372,11 @@ STRUKTURER = json.loads(r'''{
  }
 }''')
 
-NODE_PREFIX = "BV4 "
 NAME_ROLE = qt.Qt.UserRole
 CAT_ROLE = qt.Qt.UserRole + 1
+ATTR_MODUL = "BV4.modul"
+ATTR_BILD = "BV4.bild"
+NO_IMAGE = "(ingen bild)"
 
 
 class BV4Strukturer(ScriptedLoadableModule):
@@ -384,9 +387,9 @@ class BV4Strukturer(ScriptedLoadableModule):
         parent.dependencies = []
         parent.contributors = ["BV4 HT26"]
         parent.helpText = (
-            "Klicka på en struktur i listan och sedan i en vy för att lägga ut "
-            "en markering med strukturens namn. Klicka på namnet igen for att "
-            "flytta markeringen. Dubbelklick hoppar till markeringen."
+            "Logga in, välj bild och klicka på en struktur i listan och sedan i en vy "
+            "för att lägga ut en markering. Klicka på namnet igen för att flytta den. "
+            "Dubbelklick hoppar till markeringen. Allt sparas automatiskt i sessioner."
         )
         parent.acknowledgementText = "Strukturlista: BV4HT26 (Canvas, KI)."
 
@@ -398,13 +401,13 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.pendingName = None
         self.pendingCategory = None
         self.observedNode = None
-        self.updatingTree = False
         self.user = None
         self.session = None
         self.loadingSession = False
         self.saveTimer = None
+        self.shortcuts = []
 
-    # ------------------------------------------------------------------ UI
+    # ================================================================== UI
     def setup(self):
         ScriptedLoadableModuleWidget.setup(self)
 
@@ -442,7 +445,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
         self.sessionTree = qt.QTreeWidget()
         self.sessionTree.setColumnCount(4)
-        self.sessionTree.setHeaderLabels(["Session", "Bild", "M1–2", "M3"])
+        self.sessionTree.setHeaderLabels(["Session", "Bilder", "M1–2", "M3"])
         self.sessionTree.setRootIsDecorated(False)
         self.sessionTree.setMinimumHeight(140)
         self.sessionTree.header().setSectionResizeMode(0, qt.QHeaderView.ResizeToContents)
@@ -463,19 +466,35 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.sessionLabel.setWordWrap(True)
         acc.addWidget(self.sessionLabel)
 
-        self.loginButton.connect("clicked()", self.onLogin)
-        self.userCombo.lineEdit().connect("returnPressed()", self.onLogin)
-        self.logoutButton.connect("clicked()", self.onLogout)
-        self.newSessionButton.connect("clicked()", self.onNewSession)
-        self.openSessionButton.connect("clicked()", self.onOpenSession)
-        self.sessionTree.connect("itemDoubleClicked(QTreeWidgetItem*,int)", lambda item, col: self.onOpenSession())
-        self.deleteSessionButton.connect("clicked()", self.onDeleteSession)
-
+        # ---- Strukturlista
         box = ctk.ctkCollapsibleButton()
         box.text = "Strukturlista"
         self.layout.addWidget(box)
         self.strukturBox = box
         form = qt.QVBoxLayout(box)
+
+        vr = qt.QHBoxLayout()
+        vr.addWidget(qt.QLabel("Bild:"))
+        self.prevVolumeButton = qt.QToolButton()
+        self.prevVolumeButton.setText("◀")
+        self.prevVolumeButton.toolTip = "Föregående bild (Ctrl/Cmd + vänsterpil)"
+        vr.addWidget(self.prevVolumeButton)
+        self.volumeSelector = slicer.qMRMLNodeComboBox()
+        self.volumeSelector.nodeTypes = ["vtkMRMLScalarVolumeNode", "vtkMRMLVectorVolumeNode"]
+        self.volumeSelector.showChildNodeTypes = False
+        self.volumeSelector.addEnabled = False
+        self.volumeSelector.removeEnabled = False
+        self.volumeSelector.renameEnabled = False
+        self.volumeSelector.noneEnabled = False
+        self.volumeSelector.showHidden = False
+        self.volumeSelector.toolTip = "Bilden som visas i vyerna. Scrolla med musen över listan för att byta."
+        self.volumeSelector.setMRMLScene(slicer.mrmlScene)
+        vr.addWidget(self.volumeSelector, 1)
+        self.nextVolumeButton = qt.QToolButton()
+        self.nextVolumeButton.setText("▶")
+        self.nextVolumeButton.toolTip = "Nästa bild (Ctrl/Cmd + högerpil)"
+        vr.addWidget(self.nextVolumeButton)
+        form.addLayout(vr)
 
         row = qt.QHBoxLayout()
         row.addWidget(qt.QLabel("Modul:"))
@@ -492,13 +511,17 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.tree = qt.QTreeWidget()
         self.tree.setColumnCount(2)
         self.tree.setHeaderLabels(["Struktur", ""])
-        self.tree.setMinimumHeight(450)
+        self.tree.setMinimumHeight(420)
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, qt.QHeaderView.Stretch)
         self.tree.header().setSectionResizeMode(1, qt.QHeaderView.ResizeToContents)
         form.addWidget(self.tree)
 
-        self.statusLabel = qt.QLabel("Klicka på en struktur för att placera den.")
+        legend = qt.QLabel("✓ = utlagd i den här bilden,  ○ = utlagd i en annan bild")
+        legend.setStyleSheet("color: gray")
+        form.addWidget(legend)
+
+        self.statusLabel = qt.QLabel("")
         self.statusLabel.setWordWrap(True)
         form.addWidget(self.statusLabel)
 
@@ -506,7 +529,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.jumpButton = qt.QPushButton("Hoppa till")
         self.jumpButton.toolTip = "Centrera vyerna på vald strukturs markering"
         self.deleteButton = qt.QPushButton("Ta bort")
-        self.deleteButton.toolTip = "Ta bort vald strukturs markering"
+        self.deleteButton.toolTip = "Ta bort vald strukturs markering i den här bilden"
         self.cancelButton = qt.QPushButton("Avbryt placering")
         btnRow.addWidget(self.jumpButton)
         btnRow.addWidget(self.deleteButton)
@@ -525,6 +548,18 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
         self.layout.addStretch(1)
 
+        # ---- signaler
+        self.loginButton.connect("clicked()", self.onLogin)
+        self.userCombo.lineEdit().connect("returnPressed()", self.onLogin)
+        self.logoutButton.connect("clicked()", self.onLogout)
+        self.newSessionButton.connect("clicked()", self.onNewSession)
+        self.openSessionButton.connect("clicked()", self.onOpenSession)
+        self.sessionTree.connect("itemDoubleClicked(QTreeWidgetItem*,int)", lambda item, col: self.onOpenSession())
+        self.deleteSessionButton.connect("clicked()", self.onDeleteSession)
+
+        self.volumeSelector.connect("currentNodeChanged(vtkMRMLNode*)", self.onVolumeChanged)
+        self.prevVolumeButton.connect("clicked()", lambda: self.stepVolume(-1))
+        self.nextVolumeButton.connect("clicked()", lambda: self.stepVolume(1))
         self.moduleCombo.connect("currentIndexChanged(int)", self.onModuleChanged)
         self.searchEdit.connect("textChanged(QString)", self.applyFilter)
         self.tree.connect("itemClicked(QTreeWidgetItem*,int)", self.onItemClicked)
@@ -533,22 +568,395 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.deleteButton.connect("clicked()", self.onDelete)
         self.cancelButton.connect("clicked()", self.cancelPlacing)
         self.hideLabelsCheck.connect("toggled(bool)", self.onHideLabels)
-        self.saveButton.connect("clicked()", self.onSave)
-        self.loadButton.connect("clicked()", self.onLoad)
+        self.saveButton.connect("clicked()", self.onExport)
+        self.loadButton.connect("clicked()", self.onImport)
+
+        mw = slicer.util.mainWindow()
+        for keys, step in (("Ctrl+Left", -1), ("Ctrl+Right", 1)):
+            sc = qt.QShortcut(qt.QKeySequence(keys), mw)
+            sc.connect("activated()", lambda s=step: self.stepVolume(s))
+            self.shortcuts.append(sc)
 
         self.addObserver(slicer.mrmlScene, slicer.mrmlScene.EndCloseEvent, self.onSceneClosed)
 
+        self.syncVolumeSelectorToViews()
+        self.migrateOldNodes()
         self.onModuleChanged()
         self.fillUsers()
         self.updateAccountUi()
 
     def cleanup(self):
-        if self.saveTimer and self.saveTimer.isActive():
-            self.saveTimer.stop()
-            self.saveSession()
+        self.flushSave()
+        for sc in self.shortcuts:
+            sc.setParent(None)
+        self.shortcuts = []
         self.removeObservers()
 
-    # ------------------------------------------------------------ konton
+    def enter(self):
+        self.migrateOldNodes()
+        self.observeNode(self.markupsNode())
+        self.updateVisibility()
+        self.refreshMarks()
+
+    # ================================================================ bilder
+    def currentVolume(self):
+        return self.volumeSelector.currentNode()
+
+    def currentImageName(self):
+        vol = self.currentVolume()
+        return vol.GetName() if vol else NO_IMAGE
+
+    @staticmethod
+    def backgroundVolume():
+        try:
+            lm = slicer.app.layoutManager()
+            vid = lm.sliceWidget("Red").sliceLogic().GetSliceCompositeNode().GetBackgroundVolumeID()
+            return slicer.mrmlScene.GetNodeByID(vid) if vid else None
+        except Exception:
+            return None
+
+    def syncVolumeSelectorToViews(self):
+        bg = self.backgroundVolume()
+        if bg is not None and bg is not self.volumeSelector.currentNode():
+            self.volumeSelector.blockSignals(True)
+            self.volumeSelector.setCurrentNode(bg)
+            self.volumeSelector.blockSignals(False)
+
+    def stepVolume(self, step):
+        n = self.volumeSelector.nodeCount()
+        if n < 2:
+            return
+        cur = self.volumeSelector.currentNode()
+        idx = 0
+        for i in range(n):
+            if self.volumeSelector.nodeFromIndex(i) is cur:
+                idx = i
+                break
+        self.volumeSelector.setCurrentNode(self.volumeSelector.nodeFromIndex((idx + step) % n))
+
+    def onVolumeChanged(self, vol):
+        if vol is not None:
+            slicer.util.setSliceViewerLayers(background=vol, fit=False)
+        pending, cat = self.pendingName, self.pendingCategory
+        node = self.markupsNode()
+        self.observeNode(node)
+        self.updateVisibility()
+        self.refreshMarks()
+        if pending:
+            self.startPlacing(pending, cat)
+        else:
+            self.statusLabel.setText("Bild: <b>%s</b>" % self.currentImageName())
+
+    def selectImageByName(self, name):
+        if not name or name == self.currentImageName():
+            return True
+        for i in range(self.volumeSelector.nodeCount()):
+            n = self.volumeSelector.nodeFromIndex(i)
+            if n is not None and n.GetName() == name:
+                self.volumeSelector.setCurrentNode(n)
+                return True
+        return False
+
+    # ============================================================== markups
+    def currentModule(self):
+        return self.moduleCombo.currentText
+
+    @staticmethod
+    def bv4Nodes():
+        nodes = []
+        for n in slicer.util.getNodesByClass("vtkMRMLMarkupsFiducialNode"):
+            if n.GetAttribute(ATTR_MODUL):
+                nodes.append(n)
+        return nodes
+
+    def markupsNode(self, create=True, modul=None, bild=None):
+        modul = modul or self.currentModule()
+        bild = bild or self.currentImageName()
+        for n in self.bv4Nodes():
+            if n.GetAttribute(ATTR_MODUL) == modul and n.GetAttribute(ATTR_BILD) == bild:
+                return n
+        if not create:
+            return None
+        node = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsFiducialNode", "BV4 %s – %s" % (modul, bild))
+        node.SetAttribute(ATTR_MODUL, modul)
+        node.SetAttribute(ATTR_BILD, bild)
+        node.CreateDefaultDisplayNodes()
+        dn = node.GetDisplayNode()
+        if dn:
+            dn.SetSelectedColor(1.0, 0.85, 0.0)
+            dn.SetTextScale(3.0)
+            dn.SetGlyphScale(2.5)
+            dn.SetPointLabelsVisibility(not self.hideLabelsCheck.checked)
+            dn.SetVisibility(bild == self.currentImageName() and modul == self.currentModule())
+        return node
+
+    def migrateOldNodes(self):
+        """Markeringar från första versionen (utan bild) knyts till aktuell bild."""
+        for modul in STRUKTURER:
+            old = slicer.mrmlScene.GetFirstNodeByName("BV4 " + modul)
+            if old is not None and not old.GetAttribute(ATTR_MODUL):
+                old.SetAttribute(ATTR_MODUL, modul)
+                old.SetAttribute(ATTR_BILD, self.currentImageName())
+                old.SetName("BV4 %s – %s" % (modul, self.currentImageName()))
+
+    def updateVisibility(self):
+        img, mod = self.currentImageName(), self.currentModule()
+        for n in self.bv4Nodes():
+            dn = n.GetDisplayNode()
+            if dn:
+                dn.SetVisibility(n.GetAttribute(ATTR_BILD) == img and n.GetAttribute(ATTR_MODUL) == mod)
+                dn.SetPointLabelsVisibility(not self.hideLabelsCheck.checked)
+
+    def observeNode(self, node):
+        if node is self.observedNode:
+            return
+        if self.observedNode is not None:
+            self.removeObserver(self.observedNode, slicer.vtkMRMLMarkupsNode.PointPositionDefinedEvent, self.onPointDefined)
+            self.removeObserver(self.observedNode, slicer.vtkMRMLMarkupsNode.PointRemovedEvent, self.onPointsChanged)
+            self.removeObserver(self.observedNode, slicer.vtkMRMLMarkupsNode.PointModifiedEvent, self.onPointsChanged)
+        self.observedNode = node
+        if node is not None:
+            self.addObserver(node, slicer.vtkMRMLMarkupsNode.PointPositionDefinedEvent, self.onPointDefined)
+            self.addObserver(node, slicer.vtkMRMLMarkupsNode.PointRemovedEvent, self.onPointsChanged)
+            self.addObserver(node, slicer.vtkMRMLMarkupsNode.PointModifiedEvent, self.onPointsChanged)
+
+    @staticmethod
+    def definedIndices(node):
+        if node is None:
+            return []
+        return [i for i in range(node.GetNumberOfControlPoints())
+                if node.GetNthControlPointPositionStatus(i) == node.PositionDefined]
+
+    def pointIndices(self, node, name):
+        return [i for i in self.definedIndices(node) if node.GetNthControlPointLabel(i) == name]
+
+    def placedElsewhere(self, modul):
+        """namn -> lista av bilder där strukturen är utlagd (andra än aktuell)."""
+        img = self.currentImageName()
+        out = {}
+        for n in self.bv4Nodes():
+            if n.GetAttribute(ATTR_MODUL) != modul or n.GetAttribute(ATTR_BILD) == img:
+                continue
+            for i in self.definedIndices(n):
+                out.setdefault(n.GetNthControlPointLabel(i), []).append(n.GetAttribute(ATTR_BILD))
+        return out
+
+    # ================================================================= träd
+    def onModuleChanged(self, *args):
+        self.cancelPlacing()
+        node = self.markupsNode()
+        self.observeNode(node)
+        self.updateVisibility()
+        self.tree.clear()
+        for category, names in STRUKTURER[self.currentModule()].items():
+            catItem = qt.QTreeWidgetItem(self.tree)
+            catItem.setData(0, CAT_ROLE, category)
+            font = catItem.font(0)
+            font.setBold(True)
+            catItem.setFont(0, font)
+            for name in names:
+                item = qt.QTreeWidgetItem(catItem)
+                item.setText(0, name)
+                item.setData(0, NAME_ROLE, name)
+                item.setData(0, CAT_ROLE, category)
+        self.refreshMarks()
+        self.applyFilter(self.searchEdit.text)
+
+    def refreshMarks(self):
+        node = self.markupsNode(create=False)
+        here = set(node.GetNthControlPointLabel(i) for i in self.definedIndices(node)) if node else set()
+        elsewhere = self.placedElsewhere(self.currentModule())
+        for c in range(self.tree.topLevelItemCount):
+            catItem = self.tree.topLevelItem(c)
+            n = catItem.childCount()
+            done = 0
+            for i in range(n):
+                item = catItem.child(i)
+                name = item.data(0, NAME_ROLE)
+                tip = item.data(0, CAT_ROLE) + ": " + name
+                if name in here:
+                    item.setText(1, "✓")
+                    done += 1
+                elif name in elsewhere:
+                    item.setText(1, "○")
+                    tip += "\nUtlagd i: " + ", ".join(sorted(set(elsewhere[name])))
+                    done += 1
+                else:
+                    item.setText(1, "")
+                item.setToolTip(0, tip)
+                item.setToolTip(1, tip)
+            catItem.setText(0, "%s  (%d/%d)" % (catItem.data(0, CAT_ROLE), done, n))
+
+    def applyFilter(self, text):
+        text = (text or "").strip().lower()
+        for c in range(self.tree.topLevelItemCount):
+            catItem = self.tree.topLevelItem(c)
+            anyVisible = False
+            for i in range(catItem.childCount()):
+                item = catItem.child(i)
+                visible = (not text) or (text in item.data(0, NAME_ROLE).lower())
+                item.setHidden(not visible)
+                anyVisible = anyVisible or visible
+            catItem.setHidden(not anyVisible)
+            catItem.setExpanded(bool(text))
+
+    # ============================================================ placering
+    def onItemClicked(self, item, column):
+        name = item.data(0, NAME_ROLE)
+        if not name:
+            item.setExpanded(not item.isExpanded())
+            return
+        self.startPlacing(name, item.data(0, CAT_ROLE))
+
+    def onItemDoubleClicked(self, item, column):
+        name = item.data(0, NAME_ROLE)
+        if name:
+            self.cancelPlacing()
+            self.jumpTo(name)
+
+    def startPlacing(self, name, category):
+        if self.currentVolume() is None:
+            self.statusLabel.setText("Ladda en bild först.")
+            return
+        node = self.markupsNode()
+        self.observeNode(node)
+        self.pendingName = name
+        self.pendingCategory = category
+        node.SetControlPointLabelFormat(name)
+        selectionNode = slicer.app.applicationLogic().GetSelectionNode()
+        selectionNode.SetReferenceActivePlaceNodeClassName("vtkMRMLMarkupsFiducialNode")
+        selectionNode.SetActivePlaceNodeID(node.GetID())
+        interactionNode = slicer.app.applicationLogic().GetInteractionNode()
+        interactionNode.SetPlaceModePersistence(0)
+        interactionNode.SetCurrentInteractionMode(interactionNode.Place)
+        verb = "Flytta" if self.pointIndices(node, name) else "Placera"
+        self.statusLabel.setText(
+            "%s: <b>%s</b> i <i>%s</i>. Klicka i en vy. (Högerklick eller Esc avbryter.)"
+            % (verb, name, self.currentImageName()))
+
+    def cancelPlacing(self):
+        self.pendingName = None
+        self.pendingCategory = None
+        interactionNode = slicer.app.applicationLogic().GetInteractionNode()
+        if interactionNode and interactionNode.GetCurrentInteractionMode() == interactionNode.Place:
+            interactionNode.SetCurrentInteractionMode(interactionNode.ViewTransform)
+        if hasattr(self, "statusLabel") and self.user:
+            self.statusLabel.setText("Klicka på en struktur för att placera den.")
+
+    def onPointDefined(self, caller, event):
+        if self.loadingSession:
+            return
+        node = caller
+        if not self.pendingName:
+            self.refreshMarks()
+            return
+        newIndex = node.GetNumberOfControlPoints() - 1
+        if newIndex < 0:
+            return
+        name = self.pendingName
+        node.SetNthControlPointLabel(newIndex, name)
+        node.SetNthControlPointDescription(newIndex, self.pendingCategory or "")
+        for i in sorted(self.pointIndices(node, name), reverse=True):
+            if i != newIndex:
+                node.RemoveNthControlPoint(i)
+        self.pendingName = None
+        self.pendingCategory = None
+        self.statusLabel.setText("Lagt ut: <b>%s</b> i <i>%s</i>" % (name, self.currentImageName()))
+        self.refreshMarks()
+        self.scheduleSave()
+
+    def onPointsChanged(self, caller, event):
+        if self.loadingSession:
+            return
+        self.refreshMarks()
+        self.scheduleSave()
+
+    # ============================================================= knappar
+    def selectedName(self):
+        item = self.tree.currentItem()
+        return item.data(0, NAME_ROLE) if item else None
+
+    def jumpTo(self, name):
+        node = self.markupsNode(create=False)
+        idx = self.pointIndices(node, name)
+        if not idx:
+            others = self.placedElsewhere(self.currentModule()).get(name)
+            if others and self.selectImageByName(sorted(others)[0]):
+                node = self.markupsNode(create=False)
+                idx = self.pointIndices(node, name)
+        if not idx:
+            self.statusLabel.setText("<b>%s</b> är inte utlagd än." % name)
+            return
+        slicer.modules.markups.logic().JumpSlicesToNthPointInMarkup(node.GetID(), idx[0], True)
+        self.statusLabel.setText("Visar: <b>%s</b> i <i>%s</i>" % (name, self.currentImageName()))
+
+    def onJump(self):
+        name = self.selectedName()
+        if name:
+            self.cancelPlacing()
+            self.jumpTo(name)
+
+    def onDelete(self):
+        name = self.selectedName()
+        node = self.markupsNode(create=False)
+        if not name or node is None:
+            return
+        self.cancelPlacing()
+        for i in sorted(self.pointIndices(node, name), reverse=True):
+            node.RemoveNthControlPoint(i)
+        self.statusLabel.setText("Borttagen: <b>%s</b> i <i>%s</i>" % (name, self.currentImageName()))
+        self.refreshMarks()
+        self.scheduleSave()
+
+    def onHideLabels(self, hide):
+        self.updateVisibility()
+
+    def onExport(self):
+        node = self.markupsNode()
+        safe = re.sub(r"[^\w\-]+", "_", "%s_%s" % (self.currentModule(), self.currentImageName()))
+        default = os.path.join(os.path.expanduser("~"), "Documents", "BV4_%s.mrk.json" % safe)
+        path = qt.QFileDialog.getSaveFileName(None, "Exportera markeringar", default, "Markups (*.mrk.json)")
+        if path:
+            if not path.endswith(".mrk.json"):
+                path += ".mrk.json"
+            ok = slicer.util.saveNode(node, path)
+            self.statusLabel.setText("Exporterat till %s" % path if ok else "Kunde inte spara.")
+
+    def onImport(self):
+        path = qt.QFileDialog.getOpenFileName(None, "Importera markeringar",
+                                              os.path.join(os.path.expanduser("~"), "Documents"),
+                                              "Markups (*.mrk.json *.json *.fcsv)")
+        if not path:
+            return
+        self.cancelPlacing()
+        loaded = slicer.util.loadMarkups(path)
+        if not loaded:
+            self.statusLabel.setText("Kunde inte ladda filen.")
+            return
+        target = self.markupsNode()
+        pos = [0.0, 0.0, 0.0]
+        for i in range(loaded.GetNumberOfControlPoints()):
+            label = loaded.GetNthControlPointLabel(i)
+            loaded.GetNthControlPointPosition(i, pos)
+            for j in sorted(self.pointIndices(target, label), reverse=True):
+                target.RemoveNthControlPoint(j)
+            k = target.AddControlPoint(vtk.vtkVector3d(*pos), label)
+            target.SetNthControlPointDescription(k, loaded.GetNthControlPointDescription(i))
+        slicer.mrmlScene.RemoveNode(loaded)
+        self.statusLabel.setText("Importerat %s till %s" % (os.path.basename(path), self.currentImageName()))
+        self.refreshMarks()
+        self.scheduleSave()
+
+    def onSceneClosed(self, caller, event):
+        self.observedNode = None
+        self.pendingName = None
+        if self.user:
+            self.startNewSession(clear=False)
+            self.refreshSessions()
+        self.observeNode(self.markupsNode(create=False))
+        self.refreshMarks()
+
+    # =============================================================== konton
     @staticmethod
     def accountsDir():
         return os.path.join(os.path.dirname(os.path.abspath(__file__)), "konton")
@@ -583,7 +991,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.statusLabel.setText("Logga in för att börja. Allt du lägger ut sparas automatiskt i ditt konto.")
 
     def onLogin(self):
-        name = re.sub(r"[^\w\- ]", "", (self.userCombo.currentText or ""), flags=re.UNICODE).strip()
+        name = re.sub(r"[^\w\- ]", "", (self.userCombo.currentText or "")).strip()
         if not name:
             slicer.util.warningDisplay("Skriv ett namn för kontot.")
             return
@@ -594,6 +1002,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.refreshSessions()
         self.updateAccountUi()
         self.statusLabel.setText("Klicka på en struktur för att placera den.")
+        self.scheduleSave()
 
     def onLogout(self):
         self.flushSave()
@@ -605,25 +1014,17 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.fillUsers()
         self.updateAccountUi()
 
-    # ------------------------------------------------------------ sessioner
-    def backgroundVolumeName(self):
-        try:
-            lm = slicer.app.layoutManager()
-            vid = lm.sliceWidget("Red").sliceLogic().GetSliceCompositeNode().GetBackgroundVolumeID()
-            node = slicer.mrmlScene.GetNodeByID(vid) if vid else None
-            return node.GetName() if node else ""
-        except Exception:
-            return ""
-
+    # ============================================================ sessioner
     def clearAllNodes(self):
         self.loadingSession = True
         try:
-            for modul in STRUKTURER:
-                node = self.markupsNode(create=False, modul=modul)
-                if node:
-                    node.RemoveAllControlPoints()
+            self.observeNode(None)
+            for n in self.bv4Nodes():
+                slicer.mrmlScene.RemoveNode(n)
         finally:
             self.loadingSession = False
+        self.observeNode(self.markupsNode())
+        self.updateVisibility()
         self.refreshMarks()
 
     def startNewSession(self, clear=True):
@@ -635,7 +1036,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.session = {
             "id": now.strftime("%Y-%m-%d_%H%M%S"),
             "skapad": now.strftime("%Y-%m-%d %H:%M"),
-            "bild": self.backgroundVolumeName(),
+            "bild": self.currentImageName(),
             "punkter": {},
         }
         self.updateSessionLabel()
@@ -648,20 +1049,18 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         return os.path.join(self.sessionsDir(), sid + ".json")
 
     def collectPoints(self):
-        out = {}
+        out = {m: [] for m in STRUKTURER}
         pos = [0.0, 0.0, 0.0]
-        for modul in STRUKTURER:
-            node = self.markupsNode(create=False, modul=modul)
-            pts = []
-            if node:
-                for i in range(node.GetNumberOfControlPoints()):
-                    if node.GetNthControlPointPositionStatus(i) != node.PositionDefined:
-                        continue
-                    node.GetNthControlPointPosition(i, pos)
-                    pts.append({"namn": node.GetNthControlPointLabel(i),
-                                "omrade": node.GetNthControlPointDescription(i),
-                                "ras": [round(pos[0], 2), round(pos[1], 2), round(pos[2], 2)]})
-            out[modul] = pts
+        for n in self.bv4Nodes():
+            modul = n.GetAttribute(ATTR_MODUL)
+            if modul not in out:
+                continue
+            for i in self.definedIndices(n):
+                n.GetNthControlPointPosition(i, pos)
+                out[modul].append({"namn": n.GetNthControlPointLabel(i),
+                                   "omrade": n.GetNthControlPointDescription(i),
+                                   "bild": n.GetAttribute(ATTR_BILD),
+                                   "ras": [round(pos[0], 2), round(pos[1], 2), round(pos[2], 2)]})
         return out
 
     def scheduleSave(self):
@@ -681,8 +1080,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if not any(pts.values()) and not os.path.exists(path):
             return
         self.session["punkter"] = pts
-        if not self.session.get("bild"):
-            self.session["bild"] = self.backgroundVolumeName()
+        self.session["bild"] = self.currentImageName()
         self.session["andrad"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -722,13 +1120,16 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             if self.session and s.get("id") == self.session.get("id"):
                 label += "  (aktiv)"
             item.setText(0, label)
-            item.setText(1, s.get("bild", ""))
             pts = s.get("punkter", {})
+            bilder = sorted(set(p.get("bild") or s.get("bild", "") for v in pts.values() for p in v))
+            item.setText(1, ", ".join(b for b in bilder if b))
             for col, modul in enumerate(modules[:2], start=2):
                 total = sum(len(v) for v in STRUKTURER[modul].values())
-                item.setText(col, "%d/%d" % (len(pts.get(modul, [])), total))
+                uniq = len(set(p["namn"] for p in pts.get(modul, [])))
+                item.setText(col, "%d/%d" % (uniq, total))
             item.setData(0, NAME_ROLE, s.get("id"))
             item.setToolTip(0, "Senast ändrad: %s" % s.get("andrad", "-"))
+            item.setToolTip(1, item.text(1))
 
     def selectedSessionId(self):
         item = self.sessionTree.currentItem()
@@ -746,31 +1147,32 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             return
         self.flushSave()
         self.cancelPlacing()
+        self.clearAllNodes()
+        pts = data.get("punkter", {})
         self.loadingSession = True
         try:
             for modul in STRUKTURER:
-                node = self.markupsNode(create=True, modul=modul)
-                node.RemoveAllControlPoints()
-                for p in data.get("punkter", {}).get(modul, []):
+                for p in pts.get(modul, []):
+                    bild = p.get("bild") or data.get("bild") or self.currentImageName()
+                    node = self.markupsNode(create=True, modul=modul, bild=bild)
                     k = node.AddControlPoint(vtk.vtkVector3d(*p["ras"]), p["namn"])
                     node.SetNthControlPointDescription(k, p.get("omrade", ""))
         finally:
             self.loadingSession = False
         self.session = data
-        bild = data.get("bild")
-        vol = slicer.mrmlScene.GetFirstNodeByName(bild) if bild else None
-        if vol is not None and vol.IsA("vtkMRMLScalarVolumeNode"):
-            slicer.util.setSliceViewerLayers(background=vol)
-        # visa den modul som har flest punkter
-        pts = data.get("punkter", {})
+        self.selectImageByName(data.get("bild"))
         best = max(STRUKTURER, key=lambda m: len(pts.get(m, [])))
-        if len(pts.get(best, [])) and best != self.currentModule():
+        if pts.get(best) and best != self.currentModule():
             self.moduleCombo.setCurrentIndex(list(STRUKTURER).index(best))
+        self.observeNode(self.markupsNode())
+        self.updateVisibility()
         self.refreshMarks()
         self.refreshSessions()
         self.updateSessionLabel()
         n = sum(len(v) for v in pts.values())
-        self.statusLabel.setText("Öppnade sessionen %s med %d markeringar. Dubbelklicka på en bockad struktur för att hoppa dit." % (data.get("skapad", sid), n))
+        self.statusLabel.setText(
+            "Öppnade sessionen %s med %d markeringar. Dubbelklicka på en struktur med ✓ eller ○ för att hoppa dit."
+            % (data.get("skapad", sid), n))
 
     def onDeleteSession(self):
         sid = self.selectedSessionId()
@@ -784,255 +1186,3 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if self.session and self.session.get("id") == sid:
             self.startNewSession(clear=True)
         self.refreshSessions()
-
-    def enter(self):
-        self.observeNode(self.markupsNode())
-        self.refreshMarks()
-
-    # ------------------------------------------------------------ markups
-    def currentModule(self):
-        return self.moduleCombo.currentText
-
-    def markupsNode(self, create=True, modul=None):
-        name = NODE_PREFIX + (modul or self.currentModule())
-        node = slicer.mrmlScene.GetFirstNodeByName(name)
-        if node is None and create:
-            node = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsFiducialNode", name)
-            node.CreateDefaultDisplayNodes()
-            dn = node.GetDisplayNode()
-            if dn:
-                dn.SetSelectedColor(1.0, 0.85, 0.0)
-                dn.SetTextScale(3.0)
-                dn.SetGlyphScale(2.5)
-        return node
-
-    def observeNode(self, node):
-        if node is self.observedNode:
-            return
-        if self.observedNode is not None:
-            self.removeObserver(self.observedNode, slicer.vtkMRMLMarkupsNode.PointPositionDefinedEvent, self.onPointDefined)
-            self.removeObserver(self.observedNode, slicer.vtkMRMLMarkupsNode.PointRemovedEvent, self.onPointsChanged)
-            self.removeObserver(self.observedNode, slicer.vtkMRMLMarkupsNode.PointModifiedEvent, self.onPointsChanged)
-        self.observedNode = node
-        if node is not None:
-            self.addObserver(node, slicer.vtkMRMLMarkupsNode.PointPositionDefinedEvent, self.onPointDefined)
-            self.addObserver(node, slicer.vtkMRMLMarkupsNode.PointRemovedEvent, self.onPointsChanged)
-            self.addObserver(node, slicer.vtkMRMLMarkupsNode.PointModifiedEvent, self.onPointsChanged)
-
-    @staticmethod
-    def pointIndices(node, name):
-        if node is None:
-            return []
-        return [i for i in range(node.GetNumberOfControlPoints())
-                if node.GetNthControlPointLabel(i) == name
-                and node.GetNthControlPointPositionStatus(i) == node.PositionDefined]
-
-    def placedNames(self):
-        node = self.markupsNode(create=False)
-        if node is None:
-            return set()
-        return set(node.GetNthControlPointLabel(i) for i in range(node.GetNumberOfControlPoints())
-                   if node.GetNthControlPointPositionStatus(i) == node.PositionDefined)
-
-    # ------------------------------------------------------------ tree
-    def onModuleChanged(self, *args):
-        self.cancelPlacing()
-        node = self.markupsNode()
-        self.observeNode(node)
-        self.onHideLabels(self.hideLabelsCheck.checked)
-        self.tree.clear()
-        for category, names in STRUKTURER[self.currentModule()].items():
-            catItem = qt.QTreeWidgetItem(self.tree)
-            catItem.setData(0, CAT_ROLE, category)
-            font = catItem.font(0)
-            font.setBold(True)
-            catItem.setFont(0, font)
-            for name in names:
-                item = qt.QTreeWidgetItem(catItem)
-                item.setText(0, name)
-                item.setData(0, NAME_ROLE, name)
-                item.setData(0, CAT_ROLE, category)
-                item.setToolTip(0, category + ": " + name)
-        self.refreshMarks()
-        self.applyFilter(self.searchEdit.text)
-
-    def refreshMarks(self):
-        placed = self.placedNames()
-        for c in range(self.tree.topLevelItemCount):
-            catItem = self.tree.topLevelItem(c)
-            n = catItem.childCount()
-            done = 0
-            for i in range(n):
-                item = catItem.child(i)
-                if item.data(0, NAME_ROLE) in placed:
-                    item.setText(1, "✓")
-                    done += 1
-                else:
-                    item.setText(1, "")
-            catItem.setText(0, "%s  (%d/%d)" % (catItem.data(0, CAT_ROLE), done, n))
-
-    def applyFilter(self, text):
-        text = (text or "").strip().lower()
-        for c in range(self.tree.topLevelItemCount):
-            catItem = self.tree.topLevelItem(c)
-            anyVisible = False
-            for i in range(catItem.childCount()):
-                item = catItem.child(i)
-                visible = (not text) or (text in item.data(0, NAME_ROLE).lower())
-                item.setHidden(not visible)
-                anyVisible = anyVisible or visible
-            catItem.setHidden(not anyVisible)
-            catItem.setExpanded(bool(text))
-
-    # ------------------------------------------------------------ placing
-    def onItemClicked(self, item, column):
-        name = item.data(0, NAME_ROLE)
-        if not name:
-            item.setExpanded(not item.isExpanded())
-            return
-        self.startPlacing(name, item.data(0, CAT_ROLE))
-
-    def onItemDoubleClicked(self, item, column):
-        name = item.data(0, NAME_ROLE)
-        if name and self.pointIndices(self.markupsNode(create=False), name):
-            self.cancelPlacing()
-            self.jumpTo(name)
-
-    def startPlacing(self, name, category):
-        node = self.markupsNode()
-        self.observeNode(node)
-        self.pendingName = name
-        self.pendingCategory = category
-        node.SetControlPointLabelFormat(name)
-        selectionNode = slicer.app.applicationLogic().GetSelectionNode()
-        selectionNode.SetReferenceActivePlaceNodeClassName("vtkMRMLMarkupsFiducialNode")
-        selectionNode.SetActivePlaceNodeID(node.GetID())
-        interactionNode = slicer.app.applicationLogic().GetInteractionNode()
-        interactionNode.SetPlaceModePersistence(0)
-        interactionNode.SetCurrentInteractionMode(interactionNode.Place)
-        verb = "Flytta" if self.pointIndices(node, name) else "Placera"
-        self.statusLabel.setText(
-            "%s: <b>%s</b>. Klicka i en vy. (Högerklick eller Esc avbryter.)" % (verb, name))
-
-    def cancelPlacing(self):
-        self.pendingName = None
-        self.pendingCategory = None
-        interactionNode = slicer.app.applicationLogic().GetInteractionNode()
-        if interactionNode and interactionNode.GetCurrentInteractionMode() == interactionNode.Place:
-            interactionNode.SetCurrentInteractionMode(interactionNode.ViewTransform)
-        if hasattr(self, "statusLabel"):
-            self.statusLabel.setText("Klicka på en struktur för att placera den.")
-
-    def onPointDefined(self, caller, event):
-        if self.loadingSession:
-            return
-        node = caller
-        if not self.pendingName:
-            self.refreshMarks()
-            return
-        newIndex = node.GetNumberOfControlPoints() - 1
-        if newIndex < 0:
-            return
-        name = self.pendingName
-        node.SetNthControlPointLabel(newIndex, name)
-        node.SetNthControlPointDescription(newIndex, self.pendingCategory or "")
-        # Ta bort tidigare markering for samma struktur (flytt)
-        for i in sorted(self.pointIndices(node, name), reverse=True):
-            if i != newIndex:
-                node.RemoveNthControlPoint(i)
-        self.pendingName = None
-        self.pendingCategory = None
-        self.statusLabel.setText("Lagt ut: <b>%s</b>" % name)
-        self.refreshMarks()
-        self.scheduleSave()
-
-    def onPointsChanged(self, caller, event):
-        if self.loadingSession:
-            return
-        self.refreshMarks()
-        self.scheduleSave()
-
-    # ------------------------------------------------------------ buttons
-    def selectedName(self):
-        item = self.tree.currentItem()
-        return item.data(0, NAME_ROLE) if item else None
-
-    def jumpTo(self, name):
-        node = self.markupsNode(create=False)
-        idx = self.pointIndices(node, name)
-        if not idx:
-            self.statusLabel.setText("<b>%s</b> är inte utlagd än." % name)
-            return
-        slicer.modules.markups.logic().JumpSlicesToNthPointInMarkup(node.GetID(), idx[0], True)
-        self.statusLabel.setText("Visar: <b>%s</b>" % name)
-
-    def onJump(self):
-        name = self.selectedName()
-        if name:
-            self.cancelPlacing()
-            self.jumpTo(name)
-
-    def onDelete(self):
-        name = self.selectedName()
-        node = self.markupsNode(create=False)
-        if not name or node is None:
-            return
-        self.cancelPlacing()
-        for i in sorted(self.pointIndices(node, name), reverse=True):
-            node.RemoveNthControlPoint(i)
-        self.statusLabel.setText("Borttagen: <b>%s</b>" % name)
-        self.refreshMarks()
-        self.scheduleSave()
-
-    def onHideLabels(self, hide):
-        node = self.markupsNode(create=False)
-        if node and node.GetDisplayNode():
-            node.GetDisplayNode().SetPointLabelsVisibility(not hide)
-
-    def onSave(self):
-        node = self.markupsNode()
-        default = os.path.join(os.path.expanduser("~"), "Documents",
-                               "BV4_%s.mrk.json" % self.currentModule().replace(" ", "_").replace("–", "-"))
-        path = qt.QFileDialog.getSaveFileName(None, "Spara markeringar", default, "Markups (*.mrk.json)")
-        if path:
-            if not path.endswith(".mrk.json"):
-                path += ".mrk.json"
-            if slicer.util.saveNode(node, path):
-                self.statusLabel.setText("Sparat till %s" % path)
-            else:
-                self.statusLabel.setText("Kunde inte spara.")
-
-    def onLoad(self):
-        path = qt.QFileDialog.getOpenFileName(None, "Ladda markeringar",
-                                              os.path.join(os.path.expanduser("~"), "Documents"),
-                                              "Markups (*.mrk.json *.json *.fcsv)")
-        if not path:
-            return
-        self.cancelPlacing()
-        loaded = slicer.util.loadMarkups(path)
-        if not loaded:
-            self.statusLabel.setText("Kunde inte ladda filen.")
-            return
-        target = self.markupsNode()
-        # Flytta in punkterna i modulens lista, ersatt samma namn
-        pos = [0.0, 0.0, 0.0]
-        for i in range(loaded.GetNumberOfControlPoints()):
-            label = loaded.GetNthControlPointLabel(i)
-            loaded.GetNthControlPointPosition(i, pos)
-            for j in sorted(self.pointIndices(target, label), reverse=True):
-                target.RemoveNthControlPoint(j)
-            k = target.AddControlPoint(vtk.vtkVector3d(*pos), label)
-            target.SetNthControlPointDescription(k, loaded.GetNthControlPointDescription(i))
-        slicer.mrmlScene.RemoveNode(loaded)
-        self.statusLabel.setText("Laddat %s" % os.path.basename(path))
-        self.refreshMarks()
-        self.scheduleSave()
-
-    def onSceneClosed(self, caller, event):
-        self.observedNode = None
-        self.pendingName = None
-        if self.user:
-            self.startNewSession(clear=False)
-            self.refreshSessions()
-        self.observeNode(self.markupsNode())
-        self.refreshMarks()

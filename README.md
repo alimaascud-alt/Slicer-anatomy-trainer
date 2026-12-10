@@ -15,6 +15,13 @@ En Slicer-modul som visar strukturlistan (BV4HT26) per modul och område i sidop
 - **Ny session** börjar om med tomma listor. **Radera** tar bort vald session.
 - Allt sparas lokalt i `BV4Slicer/konton/<namn>/sessioner/` bredvid modulfilen.
 
+## Flera bilder (dataset)
+- Överst i strukturlistan väljer du **Bild**. Byt med pilknapparna ◀ ▶, med Cmd + vänster-/högerpil, eller genom att scrolla med musen över listan. Vyerna byter bild men behåller zoom och läge.
+- Dataseten ligger inte i samma koordinater, så varje markering hör till bilden den lades ut i. Bara markeringarna för den bild du tittar på visas.
+- ✓ betyder att strukturen är utlagd i den här bilden, ○ att den är utlagd i en annan bild. Håll musen över raden så ser du vilken.
+- Du kan lägga ut samma struktur i flera bilder. Dubbelklick på en struktur med ○ byter till den bilden och hoppar till markeringen.
+- Sessionerna sparar vilken bild varje markering hör till.
+
 ## Använda
 - Välj **Modul 1–2** eller **Modul 3** överst. Områdena (Blood vessels, Meninges ...) fälls ut med ett klick.
 - Klicka på en struktur så får musen en markering. Klicka sedan i en 2D- eller 3D-vy. Högerklick eller Esc avbryter.
