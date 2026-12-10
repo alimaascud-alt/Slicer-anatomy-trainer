@@ -583,6 +583,8 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
         self.addObserver(slicer.mrmlScene, slicer.mrmlScene.EndCloseEvent, self.onSceneClosed)
         self.addObserver(slicer.mrmlScene, slicer.mrmlScene.EndImportEvent, self.onSceneImported)
+        self.addObserver(slicer.mrmlScene, slicer.mrmlScene.StartCloseEvent, lambda caller, event: self.flushSave())
+        slicer.app.connect("aboutToQuit()", self.flushSave)
 
         self.syncVolumeSelectorToViews()
         self.migrateOldNodes()
@@ -596,6 +598,9 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             sc.setParent(None)
         self.shortcuts = []
         self.removeObservers()
+
+    def exit(self):
+        self.flushSave()
 
     def enter(self):
         self.migrateOldNodes()
@@ -1166,9 +1171,12 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.saveTimer.start()
 
     def flushSave(self):
-        if self.saveTimer and self.saveTimer.isActive():
+        if self.saveTimer is not None:
             self.saveTimer.stop()
+        try:
             self.saveSession()
+        except Exception as e:
+            print("BV4: kunde inte spara sessionen: %s" % e)
 
     def saveSession(self):
         if not self.user or not self.session or self.loadingSession:
