@@ -5,10 +5,21 @@ En Slicer-modul som visar en strukturlista per modul och område i sidopanelen. 
 Modulen fungerar med vilka bilder som helst som går att öppna i Slicer, till exempel MR, CT eller egna dataset i en `.mrb`/`.mrml`-scen. Inga bilder följer med i repot.
 
 ## Installera (en gång)
+1. Öppna Slicer och välj **View > Python Console**.
+2. Klistra in raden nedan och tryck Enter:
+
+```python
+import urllib.request;exec(urllib.request.urlopen("https://raw.githubusercontent.com/alimaascud-alt/Slicer-anatomy-trainer/main/install.py").read())
+```
+
+Modulen laddas ner, läggs till i Slicer och öppnas direkt. Den finns kvar nästa gång du startar Slicer (under **Modules > BV4 > BV4 Strukturer**). Samma rad uppdaterar till senaste versionen.
+
+<details><summary>Manuell installation</summary>
+
 1. Lägg `BV4Strukturer.py` i en egen mapp, till exempel `~/Documents/BV4Slicer/`.
-2. Öppna Slicer och gå till **Slicer > Settings** (Mac) eller **Edit > Application Settings**, sedan **Modules**.
-3. Under **Additional module paths**, klicka på **>>** och sedan **Add**. Välj mappen och starta om Slicer.
-4. Modulen heter **BV4 Strukturer** och ligger under kategorin **BV4**. Du kan också söka efter den med förstoringsglaset.
+2. **Slicer > Settings** (Mac) eller **Edit > Application Settings**, sedan **Modules**.
+3. Under **Additional module paths**: **>>**, **Add**, välj mappen och starta om Slicer.
+</details>
 
 ## Konto och sessioner
 - Överst i modulen väljer du ditt konto, eller skriver ett nytt namn, och klickar på **Logga in**. Strukturlistan låses upp först efter inloggning.
