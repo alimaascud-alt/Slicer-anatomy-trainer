@@ -900,7 +900,15 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
     def startPlacing(self, name, category):
         if self.currentVolume() is None:
-            self.statusLabel.setText("Ladda en bild först.")
+            self.syncVolumeSelectorToViews()
+        if self.currentVolume() is None and self.volumeSelector.nodeCount() > 0:
+            self.volumeSelector.setCurrentNode(self.volumeSelector.nodeFromIndex(0))
+        if self.currentVolume() is None:
+            msg = ("Ingen bild är laddad, så det finns inget att lägga ut markeringen i.\n\n"
+                   "Klicka på \"Datafil ...\" uppe i panelen och välj din datasetfil (.mrb), "
+                   "eller ladda en bild via File > Add Data.")
+            self.statusLabel.setText("<b>Ingen bild laddad.</b> Klicka på <b>Datafil ...</b> och välj din .mrb-fil.")
+            slicer.util.warningDisplay(msg, windowTitle="BV4 Strukturer")
             return
         node = self.markupsNode()
         self.observeNode(node)
@@ -915,7 +923,8 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         interactionNode.SetCurrentInteractionMode(interactionNode.Place)
         verb = "Flytta" if self.pointIndices(node, name) else "Placera"
         self.statusLabel.setText(
-            "%s: <b>%s</b> i <i>%s</i>. Klicka i en vy. (Högerklick eller Esc avbryter.)"
+            "%s: <b>%s</b> i <i>%s</i>. Klicka i en av snittvyerna (röd, gul eller grön). "
+            "(Högerklick eller Esc avbryter.)"
             % (verb, name, self.currentImageName()))
 
     def cancelPlacing(self):

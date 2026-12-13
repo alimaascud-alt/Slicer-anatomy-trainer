@@ -9,6 +9,14 @@ import slicer
 URL = "https://raw.githubusercontent.com/alimaascud-alt/Slicer-anatomy-trainer/main/BV4Strukturer.py"
 NAME = "BV4Strukturer"
 
+home = slicer.app.slicerHome or ""
+if home.startswith("/Volumes/") or "AppTranslocation" in home:
+    slicer.util.warningDisplay(
+        "Slicer körs direkt från installationsfilen (DMG) och kan då inte spara inställningar.\n\n"
+        "Stäng Slicer, dra Slicer till mappen Program (Applications), öppna det därifrån "
+        "och kör installationsraden igen.",
+        windowTitle="BV4 Strukturer")
+
 settings = slicer.app.revisionUserSettings()
 value = settings.value("Modules/AdditionalPaths")
 paths = [value] if isinstance(value, str) else list(value or [])
