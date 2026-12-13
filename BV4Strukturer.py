@@ -724,6 +724,9 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         pending, cat = self.pendingName, self.pendingCategory
         node = self.markupsNode()
         self.observeNode(node)
+        selectionNode = slicer.app.applicationLogic().GetSelectionNode()
+        if selectionNode and node is not None:
+            selectionNode.SetActivePlaceNodeID(node.GetID())
         self.updateVisibility()
         self.refreshMarks()
         if pending:
@@ -890,7 +893,15 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if not name:
             item.setExpanded(not item.isExpanded())
             return
-        self.startPlacing(name, item.data(0, CAT_ROLE))
+        try:
+            self.startPlacing(name, item.data(0, CAT_ROLE))
+        except Exception:
+            import traceback
+            err = traceback.format_exc()
+            print(err)
+            slicer.util.errorDisplay("Kunde inte starta placeringen. Skicka en skärmbild av detta:\n\n"
+                                     + "Slicer " + slicer.app.applicationVersion + "\n" + err,
+                                     windowTitle="BV4 Strukturer")
 
     def onItemDoubleClicked(self, item, column):
         name = item.data(0, NAME_ROLE)
@@ -915,6 +926,10 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.pendingName = name
         self.pendingCategory = category
         node.SetControlPointLabelFormat(name)
+        node.SetLocked(False)
+        if node.GetDisplayNode() is None:
+            node.CreateDefaultDisplayNodes()
+        node.GetDisplayNode().SetVisibility(True)
         selectionNode = slicer.app.applicationLogic().GetSelectionNode()
         selectionNode.SetReferenceActivePlaceNodeClassName("vtkMRMLMarkupsFiducialNode")
         selectionNode.SetActivePlaceNodeID(node.GetID())
