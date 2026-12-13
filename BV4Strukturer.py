@@ -67,7 +67,11 @@ STRUKTURER = json.loads(r'''{
    "gyrus fusiformis / occipitotemporalis",
    "Sulcus occipitotemporalis",
    "Sulcus olfactorius",
-   "Stria genari"
+   "Stria genari",
+   "Operculum frontale",
+   "Operculum parietale",
+   "Sulcus precentralis",
+   "sulcus postcentralis"
   ],
   "Cranial Nerves": [
    "Chiasma opticum",
@@ -149,7 +153,9 @@ STRUKTURER = json.loads(r'''{
    "capsula interna"
   ],
   "Cerebellum": [
-   "cortex cerebelli"
+   "cortex cerebelli",
+   "hemispherium cerebelli",
+   "fissura prima"
   ],
   "Meninges": [
    "cavum subarachnoideum",
@@ -189,6 +195,20 @@ STRUKTURER = json.loads(r'''{
    "ganglion sensorium nervi spinalis",
    "Tractus spinothalamicus anterior",
    "Tractus spinothalamicus lateralis"
+  ],
+  "Blood vessels": [
+   "a. basilaris",
+   "a. carotis interna",
+   "a. cerebelli inferior anterior",
+   "a. cerebelli inferior posterior",
+   "a. cerebelli superior",
+   "a. communicans anterior",
+   "a. communicans posterior",
+   "a. vertebralis",
+   "a. meningea media",
+   "a. cerebri anterior",
+   "a. cerebri media",
+   "a. cerebri posterior"
   ]
  },
  "Modul 3": {
