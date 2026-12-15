@@ -12,7 +12,7 @@ Modulen fungerar med vilka bilder som helst som går att öppna i Slicer, till e
 import urllib.request;exec(urllib.request.urlopen("https://raw.githubusercontent.com/alimaascud-alt/Slicer-anatomy-trainer/main/install.py").read())
 ```
 
-Modulen laddas ner, läggs till i Slicer och öppnas direkt. Den finns kvar nästa gång du startar Slicer (under **Modules > BV4 > BV4 Strukturer**). Samma rad uppdaterar till senaste versionen.
+Modulen laddas ner, läggs till i Slicer och öppnas direkt. Den finns kvar nästa gång du startar Slicer (under **Modules > BV4 > BV4 Strukturer**). Efter det uppdaterar modulen sig själv: varje gång Slicer startar hämtas senaste versionen i bakgrunden, och den gäller från nästa start.
 
 <details><summary>Manuell installation</summary>
 
@@ -47,4 +47,6 @@ Modulen laddas ner, läggs till i Slicer och öppnas direkt. Den finns kvar näs
 Strukturerna ligger inbäddade i `BV4Strukturer.py`.
 
 ## Uppdatera
+Installerat med raden ovan: inget att göra, modulen uppdaterar sig själv vid start (ny version gäller från starten efter). Vill du stänga av det, lägg en tom fil som heter `ingen_autouppdatering` i modulmappen.
+
 Har du klonat repot med `git clone` hämtar du nya versioner med `git pull` och startar om Slicer. Dina konton och sessioner ligger i `konton/`, som git inte rör.

@@ -12,6 +12,8 @@ import datetime
 import json
 import os
 import re
+import threading
+import urllib.request
 
 import ctk
 import qt
@@ -448,6 +450,30 @@ CAT_ROLE = qt.Qt.UserRole + 1
 ATTR_MODUL = "BV4.modul"
 ATTR_BILD = "BV4.bild"
 NO_IMAGE = "(ingen bild)"
+UPDATE_URL = "https://raw.githubusercontent.com/alimaascud-alt/Slicer-anatomy-trainer/main/BV4Strukturer.py"
+
+
+def autoUpdate(path):
+    """Hämtar senaste versionen från GitHub i bakgrunden. Gäller från nästa start av Slicer.
+    Lägg en fil som heter ingen_autouppdatering i modulmappen för att stänga av."""
+    try:
+        folder = os.path.dirname(path)
+        if any(os.path.exists(os.path.join(folder, n)) for n in ("ingen_autouppdatering", ".git")):
+            return  # avstängd, eller klonad med git (då gäller git pull)
+        new = urllib.request.urlopen(UPDATE_URL, timeout=20).read()
+        with open(path, "rb") as f:
+            if f.read() == new:
+                return
+        compile(new, path, "exec")  # skriv aldrig över med en trasig fil
+        if b"class BV4StrukturerWidget" not in new:
+            return
+        tmp = path + ".ny"
+        with open(tmp, "wb") as f:
+            f.write(new)
+        os.replace(tmp, path)
+        print("BV4 Strukturer: ny version hämtad, gäller nästa gång Slicer startas.")
+    except Exception as e:
+        print("BV4 Strukturer: kunde inte söka efter uppdatering (%s)" % e)
 
 
 class BV4Strukturer(ScriptedLoadableModule):
@@ -463,6 +489,7 @@ class BV4Strukturer(ScriptedLoadableModule):
             "Dubbelklick hoppar till markeringen. Allt sparas automatiskt i sessioner."
         )
         parent.acknowledgementText = "Strukturlistan är inbäddad i modulen."
+        threading.Thread(target=autoUpdate, args=(os.path.abspath(__file__),), daemon=True).start()
 
 
 class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
