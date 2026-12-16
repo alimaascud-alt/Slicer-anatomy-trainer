@@ -497,7 +497,7 @@ def skickaStatistik(rows):
 
 
 UPDATE_STATE = {"ny": False, "kontroller": 0}
-VERSION = "hologram-4"
+VERSION = "hologram-5"
 CHECK_INTERVAL_MS = 30 * 60 * 1000  # leta efter ny version var 30:e minut medan Slicer är öppet
 
 
@@ -829,20 +829,28 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.toolButtons[effect] = b
         self.paintLayout.addLayout(toolRow)
         brushRow = qt.QHBoxLayout()
-        brushRow.addWidget(qt.QLabel("Penselstorlek (mm):"))
+        self.brushLabel = qt.QLabel("Penselstorlek (mm):")
+        brushRow.addWidget(self.brushLabel)
         self.brushSlider = ctk.ctkSliderWidget()
-        self.brushSlider.minimum = 0.5
+        self.brushSlider.minimum = 0.1
         self.brushSlider.maximum = 20.0
-        self.brushSlider.singleStep = 0.5
+        self.brushSlider.singleStep = 0.1
         self.brushSlider.decimals = 1
-        try:
-            self.brushSlider.value = float(qt.QSettings().value("BV4Strukturer/pensel") or 3.0)
-        except (TypeError, ValueError):
-            self.brushSlider.value = 3.0
-        self.brushSlider.toolTip = "Gäller Pensel och Sudda. Shift + scrollhjul ändrar också storleken."
+        self.brushSlider.value = self.toolSize("Paint")
+        self.brushSlider.toolTip = "Pensel och sudd har var sin storlek. Shift + scrollhjul ändrar också storleken."
         self.brushSlider.connect("valueChanged(double)", self.onBrushSize)
         brushRow.addWidget(self.brushSlider)
         self.paintLayout.addLayout(brushRow)
+        edgeRow = qt.QHBoxLayout()
+        for label, tip, fn in (("Väx 0,5 mm", "Flyttar hela kanten utåt", lambda: self.applyWholeEffect("Margin", {"MarginSizeMm": 0.5})),
+                               ("Krymp 0,5 mm", "Flyttar hela kanten inåt", lambda: self.applyWholeEffect("Margin", {"MarginSizeMm": -0.5})),
+                               ("Jämna kanter", "Tar bort hack och små utstickare",
+                                lambda: self.applyWholeEffect("Smoothing", {"SmoothingMethod": "MEDIAN", "KernelSizeMm": 1.0}))):
+            b = qt.QPushButton(label)
+            b.toolTip = tip + " (hela strukturen i den här bilden). Ångra med Ctrl+Z."
+            b.connect("clicked()", fn)
+            edgeRow.addWidget(b)
+        self.paintLayout.addLayout(edgeRow)
         self.removeMaskButton = qt.QPushButton("Ta bort hologrammet för strukturen")
         self.removeMaskButton.toolTip = "Tar bort det målade området för strukturen i den här bilden"
         self.removeMaskButton.connect("clicked()", self.onRemoveMask)
@@ -1595,11 +1603,47 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if self.segEditor is None or not self.paintName:
             return
         self.segEditor.setActiveEffectByName(effect)
+        if effect in ("Paint", "Erase"):
+            self.brushLabel.setText("Suddstorlek (mm):" if effect == "Erase" else "Penselstorlek (mm):")
+            self.brushSlider.blockSignals(True)
+            self.brushSlider.value = self.toolSize(effect)
+            self.brushSlider.blockSignals(False)
         self.onBrushSize(self.brushSlider.value, save=False)
 
+    @staticmethod
+    def toolSize(effect):
+        key = "BV4Strukturer/sudd" if effect == "Erase" else "BV4Strukturer/pensel"
+        try:
+            return float(qt.QSettings().value(key) or (1.0 if effect == "Erase" else 3.0))
+        except (TypeError, ValueError):
+            return 3.0
+
+    def currentTool(self):
+        for e, b in getattr(self, "toolButtons", {}).items():
+            if b.checked:
+                return e
+        return "Paint"
+
+    def applyWholeEffect(self, effect, params):
+        """Väx, krymp eller jämna hela den målade strukturen i aktuell bild."""
+        if self.segEditor is None or not self.paintName:
+            return
+        prev = self.currentTool()
+        try:
+            self.segEditor.setActiveEffectByName(effect)
+            eff = self.segEditor.activeEffect()
+            eff.setParameter("ApplyToAllVisibleSegments", "0")
+            for k, v in params.items():
+                eff.setParameter(k, str(v))
+            eff.self().onApply()
+        except Exception as e:
+            print("BV4: %s misslyckades (%s)" % (effect, e))
+        self.setPaintTool(prev)
+
     def onBrushSize(self, value, save=True):
-        if save:
-            qt.QSettings().setValue("BV4Strukturer/pensel", value)
+        tool = self.currentTool()
+        if save and tool in ("Paint", "Erase"):
+            qt.QSettings().setValue("BV4Strukturer/sudd" if tool == "Erase" else "BV4Strukturer/pensel", value)
         eff = self.segEditor.activeEffect() if self.segEditor is not None else None
         effName = getattr(eff, "name", "") if eff is not None else ""
         effName = effName() if callable(effName) else effName
