@@ -497,7 +497,7 @@ def skickaStatistik(rows):
 
 
 UPDATE_STATE = {"ny": False, "kontroller": 0}
-VERSION = "hologram-3"
+VERSION = "hologram-4"
 CHECK_INTERVAL_MS = 30 * 60 * 1000  # leta efter ny version var 30:e minut medan Slicer är öppet
 
 
@@ -818,7 +818,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         toolRow = qt.QHBoxLayout()
         self.toolButtons = {}
         for effect, label, tip in (("Paint", "Pensel", "Måla med en rund pensel"),
-                                   ("Draw", "Rita kontur", "Klicka eller dra runt kanten; högerklick fyller i"),
+                                   ("Draw", "Rita kontur", "Dra runt kanten; allt innanför fylls i när du släpper musknappen"),
                                    ("Level tracing", "Följ kant", "Följer kanten där gråskalan skiftar; klicka för att fylla"),
                                    ("Erase", "Sudda", "Suddar allt målat under penseln, oavsett struktur")):
             b = qt.QPushButton(label)
@@ -927,6 +927,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
     def cleanup(self):
         self.stopPainting()
+        self.unwatchDrawRelease()
         self.flushSave()
         self.user = None  # en gammal widget efter omladdning ska aldrig spara igen
         for sc in self.shortcuts:
@@ -1548,13 +1549,45 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         ed.setCurrentSegmentID(segId)
         self.paintName = name
         self.paintNode = node
+        self.watchDrawRelease()
         self.setPaintTool("Paint")
         self.updateVisibility()
         parts = [d for d in DELAR.get(name, [])]
         extra = (" Består av %s; målar du delarna räknas %s ut automatiskt." % (", ".join(parts), name)) if parts else ""
         self.statusLabel.setText(
-            "Måla: <b>%s</b> i <i>%s</i>. Pensel: håll ned vänster musknapp. Rita kontur: dra runt kanten och "
-            "högerklicka för att fylla. Sudda tar bort. Klicka på Avbryt placering när du är klar.%s" % (name, self.currentImageName(), extra))
+            "Måla: <b>%s</b> i <i>%s</i>. Pensel: håll ned vänster musknapp. Rita kontur: dra runt kanten, "
+            "allt innanför fylls i när du släpper. Sudda tar bort. Klicka på Avbryt placering när du är klar.%s" % (name, self.currentImageName(), extra))
+
+    def watchDrawRelease(self):
+        """Rita kontur: fyll i konturen direkt när musknappen släpps (Slicer kräver annars högerklick)."""
+        if getattr(self, "drawObservers", None):
+            return
+        self.drawObservers = []
+        lm = slicer.app.layoutManager()
+        for name in (lm.sliceViewNames() if lm else []):
+            inter = lm.sliceWidget(name).sliceView().interactor()
+            tag = inter.AddObserver(vtk.vtkCommand.LeftButtonReleaseEvent, self.onDrawRelease, 100.0)
+            self.drawObservers.append((inter, tag))
+
+    def unwatchDrawRelease(self):
+        for inter, tag in getattr(self, "drawObservers", None) or []:
+            inter.RemoveObserver(tag)
+        self.drawObservers = []
+
+    def onDrawRelease(self, caller, event):
+        if self.paintName and self.toolButtons["Draw"].checked:
+            qt.QTimer.singleShot(0, self.applyDraw)  # efter att Slicers ritverktyg tagit emot släppet
+
+    def applyDraw(self):
+        try:
+            eff = self.segEditor.activeEffect() if self.segEditor is not None else None
+            py = eff.self() if eff is not None and hasattr(eff, "self") else None
+            for pl in list(getattr(py, "drawPipelines", {}).values()):
+                if pl.rasPoints.GetNumberOfPoints() > 2:
+                    pl.apply()
+                    pl.actionState = ""
+        except Exception as e:
+            print("BV4: kunde inte fylla konturen (%s)" % e)
 
     def setPaintTool(self, effect):
         for e, b in getattr(self, "toolButtons", {}).items():
