@@ -46,8 +46,17 @@ Modulen laddas ner, läggs till i Slicer och öppnas direkt. Den finns kvar näs
 
 Strukturerna ligger inbäddade i `BV4Strukturer.py`.
 
+## Fler dataset
+**+ Dataset ...** lägger till ännu en `.mrb` (till exempel ryggmärgsdatasetet) ovanpå bilderna som redan är laddade. Kontot kommer ihåg den och laddar den efter datafilen när du loggar in.
+
+## Måla (hologram)
+Under **Måla (hologram)** (fäll ut) kan du måla strukturer i stället för att sätta punkter: pensel, kontur, sudd, sprid till närliggande snitt och fyll mellan målade snitt. Varje bild får en egen segmentering som sparas med sessionen.
+
+## Övningsprov
+Rutan **Övningsprov** är ett övningsprov i Slicer: 7 strukturer att markera, 3 utmarkerade punkter att namnge och 3 funktionsfrågor som besvaras muntligt, på 12 minuter. Strukturerna slumpas ur hela listan eller en modul. Ryggmärgsstrukturer hamnar i en ryggmärgsbild om en sådan är laddad. Under provet döljs dina vanliga markeringar och hologram. Modulen rättar inget och sparar inget: när provet är inlämnat rättar ni varandra, med lärare eller med kursmaterialet. **Avsluta** tar bort provet.
+
 ## Anonym statistik
-Varje sparad session skickas också anonymt till kursens databas: strukturnamn, bild och koordinat, plus ett slumpat id per konto (inget namn). Inget facit eller rättning skickas tillbaka. Vill du stänga av det, lägg en tom fil som heter `ingen_statistik` i modulmappen. Databasens uppsättning finns i `statistik.sql`.
+Varje sparad session skickas också anonymt till kursens databas: strukturnamn, bild och koordinat (även utspridda punkter ur målade strukturer), plus ett slumpat id per konto (inget namn). Inget facit eller rättning skickas tillbaka. Vill du stänga av det, lägg en tom fil som heter `ingen_statistik` i modulmappen. Databasens uppsättning finns i `statistik.sql`.
 
 ## Uppdatera
 Installerat med raden ovan: inget att göra, modulen uppdaterar sig själv vid start (ny version gäller från starten efter). Vill du stänga av det, lägg en tom fil som heter `ingen_autouppdatering` i modulmappen.
