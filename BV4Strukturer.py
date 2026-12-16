@@ -630,7 +630,8 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.sessionTree = qt.QTreeWidget()
         self.sessionTree.setHeaderLabels(["Session", "Bilder"] + [m.replace("Modul ", "M") for m in STRUKTURER])
         self.sessionTree.setRootIsDecorated(False)
-        self.sessionTree.setMinimumHeight(140)
+        self.sessionTree.setMinimumHeight(70)
+        self.sessionTree.setMaximumHeight(110)
         self.sessionTree.header().setSectionResizeMode(0, qt.QHeaderView.ResizeToContents)
         self.sessionTree.header().setSectionResizeMode(1, qt.QHeaderView.Stretch)
         acc.addWidget(self.sessionTree)
@@ -694,11 +695,11 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.tree = qt.QTreeWidget()
         self.tree.setColumnCount(2)
         self.tree.setHeaderLabels(["Struktur", ""])
-        self.tree.setMinimumHeight(420)
+        self.tree.setMinimumHeight(140)  # krymper så att knapparna under listan syns utan att rulla
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, qt.QHeaderView.Stretch)
         self.tree.header().setSectionResizeMode(1, qt.QHeaderView.ResizeToContents)
-        form.addWidget(self.tree)
+        form.addWidget(self.tree, 1)  # listan tar ledigt utrymme, kontrollerna under syns alltid
 
         legend = qt.QLabel("✓ = utlagd i den här bilden,  ○ = utlagd i en annan bild")
         legend.setStyleSheet("color: gray")
@@ -754,7 +755,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         fileRow.addWidget(self.loadButton)
         form.addLayout(fileRow)
 
-        self.layout.addStretch(1)
+        self.layout.setStretchFactor(self.strukturBox, 1)
 
         # ---- signaler
         self.loginButton.connect("clicked()", self.onLogin)
