@@ -455,7 +455,15 @@ ATTR_BILD = "BV4.bild"
 ATTR_SPAR = "BV4.spar"  # extra punkter för en struktur (följ/rita) ligger i en egen lista utan namn
 NO_IMAGE = "(ingen bild)"
 MAX_TRACE = 200  # max punkter per struktur och bild i följ-läget
-DRAW_STEP_MM = 2.0  # avstånd mellan punkter när man ritar
+ATTR_MASK = "BV4.mask"  # segmentering (målade hologram) för en bild
+MASK_SAMPLES = 30  # utspridda punkter per målad struktur som skickas till statistiken
+# Strukturer som består av andra i listan. Målas delarna räknas helheten ut som summan av dem.
+DELAR = {
+    "Nucleus lentiformis": ["Putamen", "Globus pallidus externus", "Globus pallidus internus"],
+    "nucleus caudatus": ["nucleus caudatus caput", "nucleus caudatus corpus", "nucleus caudatus cauda"],
+    "Striatum": ["nucleus caudatus", "Putamen", "Nucleus accumbens"],
+    "capsula interna": ["Capsula interna, crus anterius", "Capsula interna, genu", "Capsula interna, crus posterius"],
+}
 UPDATE_URL = "https://raw.githubusercontent.com/alimaascud-alt/Slicer-anatomy-trainer/main/BV4Strukturer.py"
 
 # Anonym statistik: markeringarna skickas till kursens databas. Nyckeln är publik och får bara
@@ -514,7 +522,8 @@ def reloadWhenUpdated():
         return
     widget = getattr(slicer.modules, "BV4StrukturerWidget", None)
     busy = qt.QApplication.activeModalWidget() is not None  # t.ex. en öppen fildialog
-    if busy or (widget is not None and (getattr(widget, "pendingName", None) or getattr(widget, "loadingSession", False))):
+    if busy or (widget is not None and (getattr(widget, "pendingName", None) or getattr(widget, "loadingSession", False)
+                                   or getattr(widget, "paintName", None))):
         qt.QTimer.singleShot(2000, reloadWhenUpdated)  # vänta tills placeringen är klar
         return
     UPDATE_STATE["ny"] = False
@@ -583,9 +592,10 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.loadingSession = False
         self.saveTimer = None
         self.shortcuts = []
-        self.drawTags = []  # (interactor, tag) för rit-läget
-        self.drawing = False
-        self.lastDrawRas = None
+        self.paintName = None  # struktur som målas just nu
+        self.segEditor = None
+        self.maskDirty = False
+        self.painted = {}  # bild -> namn på målade strukturer
 
     # ================================================================== UI
     def setup(self):
@@ -731,11 +741,11 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                                    "i stället för att flytta den. Esc eller högerklick avslutar.")
         self.undoPointButton = qt.QPushButton("Ta bort senaste punkt")
         self.undoPointButton.toolTip = "Tar bort den senast lagda punkten för vald struktur i den här bilden"
-        self.drawCheck = qt.QCheckBox("Rita")
-        self.drawCheck.toolTip = ("Med Följ strukturen: håll ned vänster musknapp och dra längs strukturen, "
-                                  "så läggs en punkt var %g:e mm. Avbryt placering avslutar." % DRAW_STEP_MM)
+        self.paintCheck = qt.QCheckBox("Måla (hologram)")
+        self.paintCheck.toolTip = ("Klicka på en struktur och måla den med penseln. Den syns som ett halvgenomskinligt "
+                                   "färgat område. Avbryt placering avslutar.")
         traceRow.addWidget(self.traceCheck)
-        traceRow.addWidget(self.drawCheck)
+        traceRow.addWidget(self.paintCheck)
         traceRow.addWidget(self.undoPointButton)
         form.addLayout(traceRow)
 
@@ -756,6 +766,12 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.sizeSlider.toolTip = "Storlek på punkterna i snittvyerna (Slicers standard är 3)"
         sizeRow.addWidget(self.sizeSlider)
         form.addLayout(sizeRow)
+
+        self.paintBox = qt.QWidget()  # penseln från Slicers segmentering, visas bara när man målar
+        self.paintLayout = qt.QVBoxLayout(self.paintBox)
+        self.paintLayout.setContentsMargins(0, 0, 0, 0)
+        self.paintBox.setVisible(False)
+        form.addWidget(self.paintBox)
 
         fileRow = qt.QHBoxLayout()
         self.saveButton = qt.QPushButton("Exportera fil ...")
@@ -789,7 +805,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.hideLabelsCheck.connect("toggled(bool)", self.onHideLabels)
         self.sizeSlider.connect("valueChanged(double)", self.onPointSize)
         self.traceCheck.connect("toggled(bool)", self.onTraceToggled)
-        self.drawCheck.connect("toggled(bool)", self.onDrawToggled)
+        self.paintCheck.connect("toggled(bool)", self.onPaintToggled)
         self.undoPointButton.connect("clicked()", self.onUndoPoint)
         interactionNode = slicer.app.applicationLogic().GetInteractionNode()
         if interactionNode:
@@ -827,7 +843,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                 print("BV4 Strukturer: kunde inte återställa efter uppdatering (%s)" % e)
 
     def cleanup(self):
-        self.stopDrawObservers()
+        self.stopPainting()
         self.flushSave()
         self.user = None  # en gammal widget efter omladdning ska aldrig spara igen
         for sc in self.shortcuts:
@@ -923,7 +939,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
     def onVolumeChanged(self, vol):
         if vol is not None:
             slicer.util.setSliceViewerLayers(background=vol, fit=False)
-        pending, cat = self.pendingName, self.pendingCategory
+        pending, cat, painting = self.pendingName, self.pendingCategory, self.paintName
         node = self.markupsNode()
         self.observeNode(node)
         selectionNode = slicer.app.applicationLogic().GetSelectionNode()
@@ -931,7 +947,9 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             selectionNode.SetActivePlaceNodeID(node.GetID())
         self.updateVisibility()
         self.refreshMarks()
-        if pending:
+        if painting:
+            self.startPainting(painting, None)  # måla vidare i den nya bilden
+        elif pending:
             self.startPlacing(pending, cat)
         else:
             self.statusLabel.setText("Bild: <b>%s</b>" % self.currentImageName())
@@ -1051,6 +1069,10 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
     def updateVisibility(self):
         img, mod = self.currentImageName(), self.currentModule()
+        for n in self.maskNodes():
+            dn = n.GetDisplayNode()
+            if dn:
+                dn.SetVisibility(n.GetAttribute(ATTR_BILD) == img)
         for n in self.bv4Nodes():
             dn = n.GetDisplayNode()
             if dn:
@@ -1146,6 +1168,16 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                 counts[sp] += len(self.definedIndices(tr))
         here = set(counts)
         elsewhere = self.placedElsewhere(self.currentModule())
+        painted = set(self.painted.get(img, ()))
+        derived = {}
+        for parent, parts in DELAR.items():  # i ordning, så att härledda delar räknas (caudatus -> striatum)
+            have = [p for p in parts if p in painted or p in derived]
+            if have and parent not in painted:
+                derived[parent] = have
+        for b, names in self.painted.items():
+            if b != img:
+                for nm in names:
+                    elsewhere.setdefault(nm, []).append(b)
         for c in range(self.tree.topLevelItemCount):
             catItem = self.tree.topLevelItem(c)
             n = catItem.childCount()
@@ -1154,7 +1186,11 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                 item = catItem.child(i)
                 name = item.data(0, NAME_ROLE)
                 tip = item.data(0, CAT_ROLE) + ": " + name
-                if name in here:
+                if name in painted or name in derived:
+                    item.setText(1, "■" + ("✓" if name in here else ""))
+                    tip += ("\nHärledd från målade delar: " + ", ".join(derived[name])) if name in derived else "\nMålad"
+                    done += 1
+                elif name in here:
                     item.setText(1, "✓" if counts[name] == 1 else "✓%d" % counts[name])
                     done += 1
                 elif name in elsewhere:
@@ -1163,6 +1199,8 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                     done += 1
                 else:
                     item.setText(1, "")
+                if name in DELAR:
+                    tip += "\nBestår av: " + ", ".join(DELAR[name])
                 item.setToolTip(0, tip)
                 item.setToolTip(1, tip)
             catItem.setText(0, "%s  (%d/%d)" % (catItem.data(0, CAT_ROLE), done, n))
@@ -1218,6 +1256,9 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.statusLabel.setText("<b>Ingen bild laddad.</b> Klicka på <b>Datafil ...</b> och välj din .mrb-fil.")
             slicer.util.warningDisplay(msg, windowTitle="BV4 Strukturer")
             return
+        if self.paintCheck.checked:
+            self.startPainting(name, category)
+            return
         node = self.markupsNode()
         self.observeNode(node)
         self.pendingName = name
@@ -1236,16 +1277,6 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         selectionNode.SetActivePlaceNodeID(node.GetID())
         interactionNode = slicer.app.applicationLogic().GetInteractionNode()
         trace = self.traceCheck.checked
-        if trace and self.drawCheck.checked:
-            interactionNode.SetPlaceModePersistence(0)
-            if interactionNode.GetCurrentInteractionMode() == interactionNode.Place:
-                interactionNode.SetCurrentInteractionMode(interactionNode.ViewTransform)
-            self.startDrawObservers()
-            self.statusLabel.setText(
-                "Rita: <b>%s</b> i <i>%s</i> (%d punkter). Håll ned vänster musknapp och dra längs strukturen. "
-                "Klicka på Avbryt placering när du är klar."
-                % (name, self.currentImageName(), len(self.allIndices(name))))
-            return
         interactionNode.SetPlaceModePersistence(1 if trace else 0)
         interactionNode.SetCurrentInteractionMode(interactionNode.Place)
         if trace:
@@ -1263,7 +1294,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
     def cancelPlacing(self):
         self.pendingName = None
         self.pendingCategory = None
-        self.stopDrawObservers()
+        self.stopPainting()
         interactionNode = slicer.app.applicationLogic().GetInteractionNode()
         if interactionNode:
             interactionNode.SetPlaceModePersistence(0)
@@ -1320,98 +1351,281 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
     def onInteractionModeChanged(self, caller, event):
         """I följ-läget avslutar Esc/högerklick placeringen; glöm då vilken struktur som följdes."""
-        if self.drawCheck.checked:
-            return  # rit-läget använder inte Slicers placeringsläge
         if self.pendingName and self.traceCheck.checked and caller.GetCurrentInteractionMode() != caller.Place:
             name = self.pendingName
             self.cancelPlacing()
             n = len(self.allIndices(name))
             self.statusLabel.setText("Klar: <b>%s</b>, %d punkter i <i>%s</i>." % (name, n, self.currentImageName()))
 
-    # ------------------------------------------------------------ rit-läge
+    # ------------------------------------------------------------ måla (hologram)
     def onTraceToggled(self, on):
-        if not on and self.drawCheck.checked:
-            self.drawCheck.checked = False
+        if on and self.paintCheck.checked:
+            self.paintCheck.checked = False
         self.cancelPlacing()
 
-    def onDrawToggled(self, on):
-        if on and not self.traceCheck.checked:
-            self.traceCheck.checked = True  # rita är ett sätt att följa en struktur
+    def onPaintToggled(self, on):
+        if on and self.traceCheck.checked:
+            self.traceCheck.checked = False
         self.cancelPlacing()
 
-    def sliceWidgets(self):
-        lm = slicer.app.layoutManager()
-        out = []
-        for name in lm.sliceViewNames():
-            w = lm.sliceWidget(name)
-            if w is not None:
-                out.append(w)
-        return out
+    def maskNode(self, bild=None, create=True):
+        """En segmentering per bild; varje målad struktur är ett segment med strukturens namn."""
+        bild = bild or self.currentImageName()
+        for n in slicer.util.getNodesByClass("vtkMRMLSegmentationNode"):
+            if n.GetAttribute(ATTR_MASK) and n.GetAttribute(ATTR_BILD) == bild:
+                return n
+        vol = self.currentVolume()
+        if not create or vol is None:
+            return None
+        node = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode", "BV4 hologram – %s" % bild)
+        node.SetAttribute(ATTR_MASK, "1")
+        node.SetAttribute(ATTR_BILD, bild)
+        node.SetReferenceImageGeometryParameterFromVolumeNode(vol)
+        self.setupMaskNode(node)
+        return node
 
-    def startDrawObservers(self):
-        self.stopDrawObservers()
-        for sw in self.sliceWidgets():
-            inter = sw.sliceView().interactorStyle().GetInteractor()
-            for ev in ("LeftButtonPressEvent", "MouseMoveEvent", "LeftButtonReleaseEvent"):
-                cb = (lambda w: lambda caller, event: self.onDrawEvent(w, caller, event))(sw)
-                tag = inter.AddObserver(ev, cb, 10.0)  # före Slicers egen hantering
-                self.drawTags.append((inter, tag))
+    def setupMaskNode(self, node):
+        if node.GetDisplayNode() is None:
+            node.CreateDefaultDisplayNodes()
+        dn = node.GetDisplayNode()
+        if dn:
+            dn.SetOpacity2DFill(0.4)
+            dn.SetOpacity2DOutline(0.9)
+            dn.SetOpacity3D(0.5)
+        seg = node.GetSegmentation()
+        for ev in (slicer.vtkSegmentation.SegmentModified, slicer.vtkSegmentation.SegmentAdded,
+                   slicer.vtkSegmentation.SegmentRemoved):
+            if not self.hasObserver(seg, ev, self.onMaskModified):
+                self.addObserver(seg, ev, self.onMaskModified)
 
-    def stopDrawObservers(self):
-        for inter, tag in getattr(self, "drawTags", []):
-            try:
-                inter.RemoveObserver(tag)
-            except Exception:
-                pass
-        self.drawTags = []
-        self.drawing = False
-        self.lastDrawRas = None
+    def maskNodes(self):
+        return [n for n in slicer.util.getNodesByClass("vtkMRMLSegmentationNode") if n.GetAttribute(ATTR_MASK)]
+
+    def onMaskModified(self, caller, event):
+        if self.loadingSession:
+            return
+        self.maskDirty = True
+        self.scheduleSave()
 
     @staticmethod
-    def eventRas(sliceWidget, interactor):
-        x, y = interactor.GetEventPosition()
-        xyToRas = sliceWidget.sliceLogic().GetSliceNode().GetXYToRAS()
-        ras = xyToRas.MultiplyPoint((x, y, 0, 1))
-        return list(ras[:3])
+    def segmentId(node, name):
+        if node is None:
+            return ""
+        return node.GetSegmentation().GetSegmentIdBySegmentName(name) or ""
 
-    def abortEvent(self, interactor):
-        for inter, tag in self.drawTags:
-            if inter is interactor:
-                cmd = inter.GetCommand(tag)
-                if cmd is not None:
-                    cmd.SetAbortFlag(1)
+    @staticmethod
+    def colorFor(name):
+        h = sum(ord(c) * (i + 1) for i, c in enumerate(name)) % 360
+        c = qt.QColor.fromHsv(h, 200, 255)
+        return (c.redF(), c.greenF(), c.blueF())
 
-    def onDrawEvent(self, sliceWidget, interactor, event):
-        if not self.pendingName:
+    def ensureEditor(self):
+        if self.segEditor is not None:
+            return self.segEditor
+        ed = slicer.qMRMLSegmentEditorWidget()
+        ed.setMRMLScene(slicer.mrmlScene)
+        edNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentEditorNode", "BV4 pensel")
+        ed.setMRMLSegmentEditorNode(edNode)
+        for fn in ("setSegmentationNodeSelectorVisible", "setSourceVolumeNodeSelectorVisible",
+                   "setMasterVolumeNodeSelectorVisible", "setSwitchToSegmentationsButtonVisible"):
+            if hasattr(ed, fn):
+                getattr(ed, fn)(False)
+        ed.setEffectNameOrder(["Paint", "Erase"])
+        ed.unorderedEffectsVisible = False
+        for objName in ("SegmentsTableView", "AddSegmentButton", "RemoveSegmentButton", "CreateSurfaceButton",
+                        "Show3DButton", "SegmentationNodeComboBox", "SourceVolumeNodeComboBox",
+                        "MasterVolumeNodeComboBox", "SpecifyGeometryButton", "SegmentationNodeLabel",
+                        "SourceVolumeNodeLabel", "MasterVolumeNodeLabel"):
+            w = ed.findChild(qt.QWidget, objName)
+            if w is not None:
+                w.setVisible(False)
+        self.paintLayout.addWidget(ed)
+        self.segEditor = ed
+        return ed
+
+    def startPainting(self, name, category):
+        self.stopPainting()
+        node = self.maskNode()
+        if node is None:
             return
-        if event == "LeftButtonPressEvent":
-            self.drawing = True
-            self.lastDrawRas = None
-            self.addDrawPoint(self.eventRas(sliceWidget, interactor))
-        elif event == "MouseMoveEvent":
-            if not self.drawing:
-                return
-            ras = self.eventRas(sliceWidget, interactor)
-            last = self.lastDrawRas
-            if last is None or sum((a - b) ** 2 for a, b in zip(ras, last)) >= DRAW_STEP_MM ** 2:
-                self.addDrawPoint(ras)
-        elif event == "LeftButtonReleaseEvent":
-            if not self.drawing:
-                return
-            self.drawing = False
+        segId = self.segmentId(node, name)
+        if not segId:
+            segId = node.GetSegmentation().AddEmptySegment("", name, self.colorFor(name))
+        ed = self.ensureEditor()
+        self.paintBox.setVisible(True)
+        ed.setSegmentationNode(node)
+        vol = self.currentVolume()
+        if hasattr(ed, "setSourceVolumeNode"):
+            ed.setSourceVolumeNode(vol)
+        else:
+            ed.setMasterVolumeNode(vol)
+        ed.setCurrentSegmentID(segId)
+        ed.setActiveEffectByName("Paint")
+        self.paintName = name
+        self.paintNode = node
+        self.updateVisibility()
+        parts = [d for d in DELAR.get(name, [])]
+        extra = (" Består av %s; målar du delarna räknas %s ut automatiskt." % (", ".join(parts), name)) if parts else ""
+        self.statusLabel.setText(
+            "Måla: <b>%s</b> i <i>%s</i>. Håll ned vänster musknapp och måla. Välj Erase för att sudda. "
+            "Klicka på Avbryt placering när du är klar.%s" % (name, self.currentImageName(), extra))
+
+    def stopPainting(self):
+        if self.segEditor is not None and self.paintName:
+            try:
+                self.segEditor.setActiveEffect(None)
+            except Exception:
+                pass
+        if getattr(self, "paintBox", None) is not None:
+            self.paintBox.setVisible(False)
+        if self.paintName:
+            name, self.paintName = self.paintName, None
+            node, self.paintNode = getattr(self, "paintNode", None), None
+            if node is not None and node.GetScene() is not None:
+                try:
+                    if name not in self.paintedNames(node):
+                        sid = self.segmentId(node, name)
+                        if sid:
+                            node.GetSegmentation().RemoveSegment(sid)
+                except Exception as e:
+                    print("BV4: %s" % e)
+            self.updatePainted()
             self.refreshMarks()
             self.scheduleSave()
-        self.abortEvent(interactor)  # ingen fönsternivå eller panorering medan man ritar
 
-    def addDrawPoint(self, ras):
-        name = self.pendingName
-        n = len(self.allIndices(name))
-        if n >= MAX_TRACE:
-            self.statusLabel.setText("Max %d punkter per struktur och bild." % MAX_TRACE)
-            return
-        self.addPointFor(name, self.pendingCategory, ras)
-        self.lastDrawRas = ras
-        self.statusLabel.setText("Rita: <b>%s</b> i <i>%s</i> (%d punkter)." % (name, self.currentImageName(), n + 1))
+    @staticmethod
+    def paintedNames(node):
+        """Namn på segment som faktiskt har målade voxlar."""
+        from vtk.util.numpy_support import vtk_to_numpy
+        seg = node.GetSegmentation()
+        rep = slicer.vtkSegmentationConverter.GetSegmentationBinaryLabelmapRepresentationName()
+        out = set()
+        for i in range(seg.GetNumberOfSegments()):
+            s = seg.GetNthSegment(i)
+            img = s.GetRepresentation(rep)
+            if img is None or img.GetPointData() is None or img.GetPointData().GetScalars() is None:
+                continue
+            value = s.GetLabelValue() if hasattr(s, "GetLabelValue") else 1
+            if (vtk_to_numpy(img.GetPointData().GetScalars()) == value).any():
+                out.add(s.GetName())
+        return out
+
+    def updatePainted(self):
+        self.painted = {}
+        for node in self.maskNodes():
+            try:
+                self.painted[node.GetAttribute(ATTR_BILD)] = self.paintedNames(node)
+            except Exception as e:
+                print("BV4: kunde inte läsa hologram (%s)" % e)
+
+    def maskFileName(self, sid, bild):
+        return "%s__%s.seg.nrrd" % (sid, re.sub(r"[^\w\-]+", "_", bild))
+
+    def summarizeMask(self, node, bild):
+        """Mitt, volym och utspridda provpunkter per målad struktur (och härledda helheter)."""
+        import numpy as np
+        seg = node.GetSegmentation()
+        ids = [seg.GetNthSegmentID(i) for i in range(seg.GetNumberOfSegments())]
+        if not ids:
+            return []
+        lab = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLLabelMapVolumeNode")
+        try:
+            idList = vtk.vtkStringArray()
+            for i in ids:
+                idList.InsertNextValue(i)
+            slicer.modules.segmentations.logic().ExportSegmentsToLabelmapNode(node, idList, lab)
+            arr = slicer.util.arrayFromVolume(lab)
+            m = vtk.vtkMatrix4x4()
+            lab.GetIJKToRASMatrix(m)
+            ijkToRas = np.array([[m.GetElement(r, c) for c in range(4)] for r in range(4)])
+            voxelVol = abs(np.linalg.det(ijkToRas[:3, :3]))
+        finally:
+            slicer.mrmlScene.RemoveNode(lab)
+        names = [seg.GetSegment(i).GetName() for i in ids]
+        masks = {n: arr == (k + 1) for k, n in enumerate(names)}
+        for parent, parts in DELAR.items():
+            have = [m for p in parts for m in (masks.get(p), masks.get(p + "|härledd")) if m is not None and m.any()]
+            if have and not (parent in masks and masks[parent].any()):
+                u = have[0].copy()
+                for h in have[1:]:
+                    u |= h
+                masks[parent + "|härledd"] = u
+        out = []
+        for key, mk in masks.items():
+            kji = np.argwhere(mk)
+            if len(kji) == 0:
+                continue
+            ijk1 = np.c_[kji[:, ::-1], np.ones(len(kji))]
+            ras = (ijkToRas @ ijk1.T).T[:, :3]
+            pick = ras[np.linspace(0, len(ras) - 1, min(MASK_SAMPLES, len(ras))).astype(int)]
+            name, _, flag = key.partition("|")
+            out.append({"namn": name, "bild": bild, "harledd": bool(flag),
+                        "centrum": [round(float(x), 2) for x in ras.mean(axis=0)],
+                        "volym_mm3": round(float(len(kji) * voxelVol), 1),
+                        "prov": [[round(float(x), 2) for x in p] for p in pick]})
+        return out
+
+    def saveMasks(self):
+        """Sparar varje bilds segmentering som fil bredvid sessionen och sammanfattar den."""
+        sid = self.session["id"]
+        masker = self.session.get("masker") or {}
+        for node in self.maskNodes():
+            bild = node.GetAttribute(ATTR_BILD)
+            fn = self.maskFileName(sid, bild)
+            path = os.path.join(self.sessionsDir(), fn)
+            if node.GetSegmentation().GetNumberOfSegments() == 0:
+                masker.pop(bild, None)
+                if os.path.exists(path):
+                    os.remove(path)
+                continue
+            slicer.util.saveNode(node, path)
+            masker[bild] = {"fil": fn, "strukturer": self.summarizeMask(node, bild)}
+        self.session["masker"] = masker
+        self.maskDirty = False
+
+    def loadMasks(self, data):
+        for bild, info in (data.get("masker") or {}).items():
+            path = os.path.join(self.sessionsDir(), info.get("fil", ""))
+            if not os.path.isfile(path):
+                continue
+            try:
+                node = slicer.util.loadSegmentation(path)
+            except Exception as e:
+                print("BV4: kunde inte ladda hologram %s (%s)" % (path, e))
+                continue
+            if node is None:
+                continue
+            node.SetAttribute(ATTR_MASK, "1")
+            node.SetAttribute(ATTR_BILD, bild)
+            node.SetName("BV4 hologram – %s" % bild)
+            self.setupMaskNode(node)
+
+    def maskStatPoints(self, s):
+        """Provpunkter från målade strukturer, i samma form som vanliga punkter, för statistiken."""
+        out = {}
+        moduler = {}
+        for modul, cats in STRUKTURER.items():
+            for cat, names in cats.items():
+                for n in names:
+                    moduler.setdefault(n, []).append((modul, cat))
+        for bild, info in (s.get("masker") or {}).items():
+            for st in info.get("strukturer", []):
+                for modul, cat in moduler.get(st["namn"], [])[:1]:
+                    for ras in st.get("prov", []):
+                        out.setdefault(modul, []).append({"namn": st["namn"], "omrade": cat, "bild": bild,
+                                                          "ras": ras, "mask": True, "harledd": st.get("harledd")})
+        return out
+
+    def statPoints(self, s, limit=1900):
+        """Vanliga punkter + provpunkter ur hologrammen, glesade så att servern (max 2000) tar emot dem."""
+        pts = {m: list(v) for m, v in (s.get("punkter") or {}).items()}
+        mask = self.maskStatPoints(s)
+        room = limit - sum(len(v) for v in pts.values())
+        total = sum(len(v) for v in mask.values())
+        step = 1 if total <= room else -(-total // max(room, 1))
+        for modul, v in mask.items():
+            pts.setdefault(modul, []).extend(v[::step])
+        return pts
 
     def onUndoPoint(self):
         name = self.pendingName or self.selectedName()
@@ -1693,10 +1907,12 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.loadingSession = True
         try:
             self.observeNode(None)
-            for n in self.bv4Nodes():
+            for n in self.bv4Nodes() + self.maskNodes():
                 slicer.mrmlScene.RemoveNode(n)
         finally:
             self.loadingSession = False
+        self.maskDirty = False
+        self.painted = {}
         self.observeNode(self.markupsNode())
         self.updateVisibility()
         self.refreshMarks()
@@ -1745,16 +1961,18 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if self.saveTimer is not None:
             self.saveTimer.stop()
         try:
-            self.saveSession()
+            self.saveSession(force=True)
         except Exception as e:
             print("BV4: kunde inte spara sessionen: %s" % e)
 
-    def saveSession(self):
+    def saveSession(self, force=False):
         if not self.user or not self.session or self.loadingSession:
             return
         pts = self.collectPoints()
         path = self.sessionPath(self.session["id"])
-        if not any(pts.values()) and not os.path.exists(path):
+        if self.maskDirty and (force or not self.paintName):  # hologram sparas när man målat klart
+            self.saveMasks()
+        if not any(pts.values()) and not self.session.get("masker") and not os.path.exists(path):
             return
         self.session["punkter"] = pts
         if self.currentVolume() is not None:
@@ -1782,8 +2000,8 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         try:
             klient = self.anonymId()
             rows = [{"p_klient": klient, "p_session": s["id"], "p_andrad": s.get("andrad") or s.get("skapad"),
-                     "p_punkter": s.get("punkter") or {}, "p_version": STAT_VERSION}
-                    for s in sessions if s.get("id") and any((s.get("punkter") or {}).values())]
+                     "p_punkter": self.statPoints(s), "p_version": STAT_VERSION}
+                    for s in sessions if s.get("id") and (any((s.get("punkter") or {}).values()) or s.get("masker"))]
             if rows:
                 skickaStatistik(rows)
         except Exception as e:
@@ -1861,9 +2079,11 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                         node = self.traceNode(p["namn"], create=True, modul=modul, bild=bild)
                     k = node.AddControlPoint(vtk.vtkVector3d(*p["ras"]), p["namn"])
                     node.SetNthControlPointDescription(k, p.get("omrade", ""))
+            self.loadMasks(data)
         finally:
             self.loadingSession = False
         self.session = data
+        self.updatePainted()
         self.selectImageByName(data.get("bild"))
         best = max(STRUKTURER, key=lambda m: len(pts.get(m, [])))
         if pts.get(best) and best != self.currentModule():
@@ -1873,7 +2093,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.refreshMarks()
         self.refreshSessions()
         self.updateSessionLabel()
-        n = sum(len(v) for v in pts.values())
+        n = sum(len(v) for v in pts.values()) + sum(len(v) for v in self.painted.values())
         self.statusLabel.setText(
             "Öppnade sessionen %s med %d markeringar. Dubbelklicka på en struktur med ✓ eller ○ för att hoppa dit."
             % (data.get("skapad", sid), n))
@@ -1885,6 +2105,15 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if not slicer.util.confirmYesNoDisplay("Radera sessionen %s? Det går inte att ångra." % sid):
             return
         path = self.sessionPath(sid)
+        try:
+            with open(path, encoding="utf-8") as f:
+                files = [m.get("fil", "") for m in (json.load(f).get("masker") or {}).values()]
+        except Exception:
+            files = []
+        for fn in files:
+            fp = os.path.join(self.sessionsDir(), os.path.basename(fn))
+            if fn and os.path.exists(fp):
+                os.remove(fp)
         if os.path.exists(path):
             os.remove(path)
         if self.session and self.session.get("id") == sid:
