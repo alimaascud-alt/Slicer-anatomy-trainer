@@ -497,7 +497,7 @@ def skickaStatistik(rows):
 
 
 UPDATE_STATE = {"ny": False, "kontroller": 0}
-VERSION = "hologram-8"
+VERSION = "hologram-9"
 CHECK_INTERVAL_MS = 30 * 60 * 1000  # leta efter ny version var 30:e minut medan Slicer är öppet
 
 
@@ -679,12 +679,6 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.logoutButton = qt.QPushButton("Logga ut")
         ur.addWidget(self.logoutButton)
         acc.addWidget(self.userRow)
-
-        if statistikPa(os.path.dirname(os.path.abspath(__file__))):
-            note = qt.QLabel("<small>Dina markeringar skickas anonymt (utan namn) till kursens databas "
-                             "för statistik. Du får inget facit eller rättning tillbaka.</small>")
-            note.setWordWrap(True)
-            acc.addWidget(note)
 
         self.sessionTree = qt.QTreeWidget()
         self.sessionTree.setHeaderLabels(["Session", "Bilder"] + [m.replace("Modul ", "M") for m in STRUKTURER])
@@ -1573,6 +1567,8 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             segId = node.GetSegmentation().AddEmptySegment("", name, self.colorFor(name))
         ed = self.ensureEditor()
         self.paintBox.setVisible(True)
+        self.tree.setMaximumHeight(160)  # ge plats åt verktygen under listan
+        qt.QTimer.singleShot(200, self.scrollToPaintTools)
         ed.setSegmentationNode(node)
         vol = self.currentVolume()
         if hasattr(ed, "setSourceVolumeNode"):
@@ -1621,6 +1617,13 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                     pl.actionState = ""
         except Exception as e:
             print("BV4: kunde inte fylla konturen (%s)" % e)
+
+    def scrollToPaintTools(self):
+        p = self.paintBox.parent()
+        while p is not None and not p.inherits("QScrollArea"):
+            p = p.parent()
+        if p is not None:
+            p.ensureWidgetVisible(self.paintBox, 0, 0)
 
     def setPaintTool(self, effect):
         for e, b in getattr(self, "toolButtons", {}).items():
@@ -1855,6 +1858,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                 pass
         if getattr(self, "paintBox", None) is not None:
             self.paintBox.setVisible(False)
+            self.tree.setMaximumHeight(16777215)
         if self.paintName:
             name, self.paintName = self.paintName, None
             node, self.paintNode = getattr(self, "paintNode", None), None
