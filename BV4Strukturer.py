@@ -497,7 +497,7 @@ def skickaStatistik(rows):
 
 
 UPDATE_STATE = {"ny": False, "kontroller": 0}
-VERSION = "hologram-6"
+VERSION = "hologram-7"
 CHECK_INTERVAL_MS = 30 * 60 * 1000  # leta efter ny version var 30:e minut medan Slicer är öppet
 
 
@@ -1636,6 +1636,8 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if self.segEditor is None or not self.paintName:
             return
         prev = self.currentTool()
+        node, name = getattr(self, "paintNode", None), self.paintName
+        before = self.segmentVoxels(node, name)
         try:
             self.segEditor.setActiveEffectByName(effect)
             eff = self.segEditor.activeEffect()
@@ -1643,9 +1645,26 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             for k, v in params.items():
                 eff.setParameter(k, str(v))
             eff.self().onApply()
+            # Krymp/jämna verkar i 3D: en struktur som bara är målad i ett snitt kan försvinna helt
+            if before and self.segmentVoxels(node, name) < 0.4 * before:
+                self.segEditor.undo()
+                self.statusLabel.setText("Ångrade: strukturen är för tunn (målad i för få snitt). "
+                                         "Måla fler snitt eller använd Fyll mellan snitt först, eller justera med suddet.")
         except Exception as e:
             print("BV4: %s misslyckades (%s)" % (effect, e))
         self.setPaintTool(prev)
+
+    @staticmethod
+    def segmentVoxels(node, name):
+        from vtk.util.numpy_support import vtk_to_numpy
+        if node is None or not name:
+            return 0
+        s = node.GetSegmentation().GetSegment(node.GetSegmentation().GetSegmentIdBySegmentName(name) or "")
+        img = s.GetRepresentation(slicer.vtkSegmentationConverter.GetSegmentationBinaryLabelmapRepresentationName()) if s else None
+        if img is None or img.GetPointData() is None or img.GetPointData().GetScalars() is None:
+            return 0
+        value = s.GetLabelValue() if hasattr(s, "GetLabelValue") else 1
+        return int((vtk_to_numpy(img.GetPointData().GetScalars()) == value).sum())
 
     def onSphereToggled(self, on):
         qt.QSettings().setValue("BV4Strukturer/klot", "1" if on else "0")
