@@ -16,7 +16,8 @@ create or replace function public.spara_val(p_klient uuid, p_session text, p_and
                                             p_punkter jsonb, p_version int)
 returns void language plpgsql security definer set search_path = '' as $$
 begin
-  if length(p_session) > 40 or octet_length(p_punkter::text) > 300000 then
+  if p_session is null or length(p_session) > 40 or length(coalesce(p_andrad, '')) > 40
+     or jsonb_typeof(p_punkter) <> 'object' or octet_length(p_punkter::text) > 300000 then
     raise exception 'for stort';
   end if;
   insert into public.val (klient, session, andrad, punkter, version)
@@ -25,7 +26,7 @@ begin
     set andrad = excluded.andrad, punkter = excluded.punkter,
         version = excluded.version, mottagen = now();
 end $$;
-revoke all on function public.spara_val(uuid, text, text, jsonb, int) from public;
+revoke all on function public.spara_val(uuid, text, text, jsonb, int) from public, authenticated;
 grant execute on function public.spara_val(uuid, text, text, jsonb, int) to anon;
 
 -- En rad per markering, för jämförelse med facit på er sida (läses med service-nyckeln).
