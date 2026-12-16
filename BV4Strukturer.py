@@ -452,6 +452,7 @@ CAT_ROLE = qt.Qt.UserRole + 1
 ATTR_MODUL = "BV4.modul"
 ATTR_BILD = "BV4.bild"
 NO_IMAGE = "(ingen bild)"
+MAX_TRACE = 100  # max punkter per struktur och bild i följ-läget
 UPDATE_URL = "https://raw.githubusercontent.com/alimaascud-alt/Slicer-anatomy-trainer/main/BV4Strukturer.py"
 
 # Anonym statistik: markeringarna skickas till kursens databas. Nyckeln är publik och får bara
@@ -666,12 +667,22 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.jumpButton = qt.QPushButton("Hoppa till")
         self.jumpButton.toolTip = "Centrera vyerna på vald strukturs markering"
         self.deleteButton = qt.QPushButton("Ta bort")
-        self.deleteButton.toolTip = "Ta bort vald strukturs markering i den här bilden"
+        self.deleteButton.toolTip = "Ta bort vald strukturs markering(ar) i den här bilden"
         self.cancelButton = qt.QPushButton("Avbryt placering")
         btnRow.addWidget(self.jumpButton)
         btnRow.addWidget(self.deleteButton)
         btnRow.addWidget(self.cancelButton)
         form.addLayout(btnRow)
+
+        traceRow = qt.QHBoxLayout()
+        self.traceCheck = qt.QCheckBox("Följ strukturen (flera punkter)")
+        self.traceCheck.toolTip = ("För banor, sulci, kärl m.m.: varje klick lägger till en punkt längs strukturen "
+                                   "i stället för att flytta den. Esc eller högerklick avslutar.")
+        self.undoPointButton = qt.QPushButton("Ta bort senaste punkt")
+        self.undoPointButton.toolTip = "Tar bort den senast lagda punkten för vald struktur i den här bilden"
+        traceRow.addWidget(self.traceCheck)
+        traceRow.addWidget(self.undoPointButton)
+        form.addLayout(traceRow)
 
         self.hideLabelsCheck = qt.QCheckBox("Dölj namnen i vyerna (för att öva)")
         form.addWidget(self.hideLabelsCheck)
@@ -706,6 +717,11 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.deleteButton.connect("clicked()", self.onDelete)
         self.cancelButton.connect("clicked()", self.cancelPlacing)
         self.hideLabelsCheck.connect("toggled(bool)", self.onHideLabels)
+        self.traceCheck.connect("toggled(bool)", lambda on: self.cancelPlacing())
+        self.undoPointButton.connect("clicked()", self.onUndoPoint)
+        interactionNode = slicer.app.applicationLogic().GetInteractionNode()
+        if interactionNode:
+            self.addObserver(interactionNode, interactionNode.InteractionModeChangedEvent, self.onInteractionModeChanged)
         self.saveButton.connect("clicked()", self.onExport)
         self.loadButton.connect("clicked()", self.onImport)
 
@@ -931,7 +947,11 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
     def refreshMarks(self):
         node = self.markupsNode(create=False)
-        here = set(node.GetNthControlPointLabel(i) for i in self.definedIndices(node)) if node else set()
+        counts = {}
+        for i in (self.definedIndices(node) if node else []):
+            lbl = node.GetNthControlPointLabel(i)
+            counts[lbl] = counts.get(lbl, 0) + 1
+        here = set(counts)
         elsewhere = self.placedElsewhere(self.currentModule())
         for c in range(self.tree.topLevelItemCount):
             catItem = self.tree.topLevelItem(c)
@@ -942,7 +962,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                 name = item.data(0, NAME_ROLE)
                 tip = item.data(0, CAT_ROLE) + ": " + name
                 if name in here:
-                    item.setText(1, "✓")
+                    item.setText(1, "✓" if counts[name] == 1 else "✓%d" % counts[name])
                     done += 1
                 elif name in elsewhere:
                     item.setText(1, "○")
@@ -1021,8 +1041,15 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         selectionNode.SetReferenceActivePlaceNodeClassName("vtkMRMLMarkupsFiducialNode")
         selectionNode.SetActivePlaceNodeID(node.GetID())
         interactionNode = slicer.app.applicationLogic().GetInteractionNode()
-        interactionNode.SetPlaceModePersistence(0)
+        trace = self.traceCheck.checked
+        interactionNode.SetPlaceModePersistence(1 if trace else 0)
         interactionNode.SetCurrentInteractionMode(interactionNode.Place)
+        if trace:
+            self.statusLabel.setText(
+                "Följ: <b>%s</b> i <i>%s</i> (%d punkter). Klicka längs strukturen, scrolla mellan snitten "
+                "och klicka igen. Esc eller högerklick avslutar."
+                % (name, self.currentImageName(), len(self.pointIndices(node, name))))
+            return
         verb = "Flytta" if self.pointIndices(node, name) else "Placera"
         self.statusLabel.setText(
             "%s: <b>%s</b> i <i>%s</i>. Klicka i en av snittvyerna (röd, gul eller grön). "
@@ -1033,8 +1060,10 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.pendingName = None
         self.pendingCategory = None
         interactionNode = slicer.app.applicationLogic().GetInteractionNode()
-        if interactionNode and interactionNode.GetCurrentInteractionMode() == interactionNode.Place:
-            interactionNode.SetCurrentInteractionMode(interactionNode.ViewTransform)
+        if interactionNode:
+            interactionNode.SetPlaceModePersistence(0)
+            if interactionNode.GetCurrentInteractionMode() == interactionNode.Place:
+                interactionNode.SetCurrentInteractionMode(interactionNode.ViewTransform)
         if hasattr(self, "statusLabel") and self.user:
             self.statusLabel.setText("Klicka på en struktur för att placera den.")
 
@@ -1045,18 +1074,50 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if not self.pendingName:
             self.refreshMarks()
             return
-        newIndex = node.GetNumberOfControlPoints() - 1
-        if newIndex < 0:
+        defined = self.definedIndices(node)
+        if not defined:
             return
+        newIndex = max(defined)  # i följ-läget kan en förhandsvisningspunkt ligga sist
         name = self.pendingName
         node.SetNthControlPointLabel(newIndex, name)
         node.SetNthControlPointDescription(newIndex, self.pendingCategory or "")
+        if self.traceCheck.checked:
+            n = len(self.pointIndices(node, name))
+            if n > MAX_TRACE:
+                node.RemoveNthControlPoint(newIndex)
+                self.statusLabel.setText("Max %d punkter per struktur och bild." % MAX_TRACE)
+                return
+            self.statusLabel.setText("Följ: <b>%s</b> i <i>%s</i> (%d punkter). Esc avslutar."
+                                     % (name, self.currentImageName(), n))
+            self.refreshMarks()
+            self.scheduleSave()
+            return
         for i in sorted(self.pointIndices(node, name), reverse=True):
             if i != newIndex:
                 node.RemoveNthControlPoint(i)
         self.pendingName = None
         self.pendingCategory = None
         self.statusLabel.setText("Lagt ut: <b>%s</b> i <i>%s</i>" % (name, self.currentImageName()))
+        self.refreshMarks()
+        self.scheduleSave()
+
+    def onInteractionModeChanged(self, caller, event):
+        """I följ-läget avslutar Esc/högerklick placeringen; glöm då vilken struktur som följdes."""
+        if self.pendingName and self.traceCheck.checked and caller.GetCurrentInteractionMode() != caller.Place:
+            name = self.pendingName
+            self.cancelPlacing()
+            node = self.markupsNode(create=False)
+            n = len(self.pointIndices(node, name)) if node else 0
+            self.statusLabel.setText("Klar: <b>%s</b>, %d punkter i <i>%s</i>." % (name, n, self.currentImageName()))
+
+    def onUndoPoint(self):
+        name = self.pendingName or self.selectedName()
+        node = self.markupsNode(create=False)
+        idx = self.pointIndices(node, name) if (name and node) else []
+        if not idx:
+            return
+        node.RemoveNthControlPoint(max(idx))
+        self.statusLabel.setText("Tog bort senaste punkten för <b>%s</b> (%d kvar)." % (name, len(idx) - 1))
         self.refreshMarks()
         self.scheduleSave()
 
