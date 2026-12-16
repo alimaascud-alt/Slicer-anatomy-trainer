@@ -687,6 +687,21 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.hideLabelsCheck = qt.QCheckBox("Dölj namnen i vyerna (för att öva)")
         form.addWidget(self.hideLabelsCheck)
 
+        sizeRow = qt.QHBoxLayout()
+        sizeRow.addWidget(qt.QLabel("Punktstorlek:"))
+        self.sizeSlider = ctk.ctkSliderWidget()
+        self.sizeSlider.minimum = 0.3
+        self.sizeSlider.maximum = 5.0
+        self.sizeSlider.singleStep = 0.1
+        self.sizeSlider.decimals = 1
+        try:
+            self.sizeSlider.value = float(qt.QSettings().value("BV4Strukturer/punktstorlek") or 3.0)
+        except (TypeError, ValueError):
+            self.sizeSlider.value = 3.0
+        self.sizeSlider.toolTip = "Storlek på punkterna i snittvyerna (Slicers standard är 3)"
+        sizeRow.addWidget(self.sizeSlider)
+        form.addLayout(sizeRow)
+
         fileRow = qt.QHBoxLayout()
         self.saveButton = qt.QPushButton("Exportera fil ...")
         self.loadButton = qt.QPushButton("Importera fil ...")
@@ -717,6 +732,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.deleteButton.connect("clicked()", self.onDelete)
         self.cancelButton.connect("clicked()", self.cancelPlacing)
         self.hideLabelsCheck.connect("toggled(bool)", self.onHideLabels)
+        self.sizeSlider.connect("valueChanged(double)", self.onPointSize)
         self.traceCheck.connect("toggled(bool)", lambda on: self.cancelPlacing())
         self.undoPointButton.connect("clicked()", self.onUndoPoint)
         interactionNode = slicer.app.applicationLogic().GetInteractionNode()
@@ -889,6 +905,21 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             if dn:
                 dn.SetVisibility(n.GetAttribute(ATTR_BILD) == img and n.GetAttribute(ATTR_MODUL) == mod)
                 dn.SetPointLabelsVisibility(not self.hideLabelsCheck.checked)
+                self.applyPointSize(dn)
+
+    def applyPointSize(self, dn):
+        size = self.sizeSlider.value
+        dn.SetUseGlyphScale(True)
+        dn.SetGlyphScale(size)
+        dn.SetGlyphSize(size * 5.0 / 3.0)  # 3D-vyn, mm (standard 5)
+        dn.SetTextScale(min(3.0, max(1.5, size)))
+
+    def onPointSize(self, value):
+        qt.QSettings().setValue("BV4Strukturer/punktstorlek", value)
+        for n in self.bv4Nodes():
+            dn = n.GetDisplayNode()
+            if dn:
+                self.applyPointSize(dn)
 
     def observeNode(self, node):
         if node is self.observedNode:
@@ -1037,6 +1068,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if node.GetDisplayNode() is None:
             node.CreateDefaultDisplayNodes()
         node.GetDisplayNode().SetVisibility(True)
+        self.applyPointSize(node.GetDisplayNode())
         selectionNode = slicer.app.applicationLogic().GetSelectionNode()
         selectionNode.SetReferenceActivePlaceNodeClassName("vtkMRMLMarkupsFiducialNode")
         selectionNode.SetActivePlaceNodeID(node.GetID())
