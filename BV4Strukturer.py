@@ -497,7 +497,7 @@ def skickaStatistik(rows):
 
 
 UPDATE_STATE = {"ny": False, "kontroller": 0}
-VERSION = "hologram-2"
+VERSION = "hologram-3"
 CHECK_INTERVAL_MS = 30 * 60 * 1000  # leta efter ny version var 30:e minut medan Slicer är öppet
 
 
@@ -820,7 +820,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         for effect, label, tip in (("Paint", "Pensel", "Måla med en rund pensel"),
                                    ("Draw", "Rita kontur", "Klicka eller dra runt kanten; högerklick fyller i"),
                                    ("Level tracing", "Följ kant", "Följer kanten där gråskalan skiftar; klicka för att fylla"),
-                                   ("Erase", "Sudda", "Sudda bort delar av hologrammet")):
+                                   ("Erase", "Sudda", "Suddar allt målat under penseln, oavsett struktur")):
             b = qt.QPushButton(label)
             b.checkable = True
             b.toolTip = tip
@@ -952,6 +952,9 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                 self.session = json.load(f)
         except Exception:
             self.startNewSession(clear=False)
+        for n in self.maskNodes():  # hologrammen ligger kvar i scenen; bevaka dem i den nya versionen
+            self.setupMaskNode(n)
+        self.updatePainted()
         self.selectImageByName(st.get("bild"))
         if st.get("modul") is not None:
             self.moduleCombo.setCurrentIndex(st["modul"])
@@ -1567,6 +1570,8 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         eff = self.segEditor.activeEffect() if self.segEditor is not None else None
         effName = getattr(eff, "name", "") if eff is not None else ""
         effName = effName() if callable(effName) else effName
+        if effName == "Erase":
+            eff.setParameter("EraseAllSegments", "1")  # sudda allt under penseln, oavsett struktur
         if effName in ("Paint", "Erase"):
             eff.setCommonParameter("BrushDiameterIsRelative", "N")
             eff.setCommonParameter("BrushAbsoluteDiameter", str(float(value)))
