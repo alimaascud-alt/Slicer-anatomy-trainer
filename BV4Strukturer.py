@@ -989,7 +989,10 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.observeNode(node)
         self.pendingName = name
         self.pendingCategory = category
-        node.SetControlPointLabelFormat(name)
+        # Slicer 5+: SetControlPointLabelFormat, Slicer 4.11: SetMarkupLabelFormat
+        setFormat = getattr(node, "SetControlPointLabelFormat", None) or getattr(node, "SetMarkupLabelFormat", None)
+        if setFormat:
+            setFormat(name)
         node.SetLocked(False)
         if node.GetDisplayNode() is None:
             node.CreateDefaultDisplayNodes()
