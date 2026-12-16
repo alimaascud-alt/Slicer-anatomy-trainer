@@ -13,6 +13,7 @@ import json
 import os
 import re
 import threading
+import urllib.error
 import urllib.request
 import uuid
 
@@ -478,7 +479,8 @@ def skickaStatistik(rows):
                 urllib.request.urlopen(req, timeout=15).read()
             except Exception as e:
                 print("BV4: kunde inte skicka statistik (%s)" % e)
-                return
+                if not isinstance(e, urllib.error.HTTPError):
+                    return  # nätverksfel: försök igen vid nästa sparning
     threading.Thread(target=run, daemon=True).start()
 
 
