@@ -497,7 +497,7 @@ def skickaStatistik(rows):
 
 
 UPDATE_STATE = {"ny": False, "kontroller": 0}
-VERSION = "hologram-5"
+VERSION = "hologram-6"
 CHECK_INTERVAL_MS = 30 * 60 * 1000  # leta efter ny version var 30:e minut medan Slicer är öppet
 
 
@@ -840,14 +840,21 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.brushSlider.toolTip = "Pensel och sudd har var sin storlek. Shift + scrollhjul ändrar också storleken."
         self.brushSlider.connect("valueChanged(double)", self.onBrushSize)
         brushRow.addWidget(self.brushSlider)
+        self.sphereCheck = qt.QCheckBox("3D (klot)")
+        self.sphereCheck.toolTip = "Penseln och suddet tar flera snitt på en gång, som ett klot"
+        self.sphereCheck.checked = qt.QSettings().value("BV4Strukturer/klot") in (True, "true", "1")
+        self.sphereCheck.connect("toggled(bool)", self.onSphereToggled)
+        brushRow.addWidget(self.sphereCheck)
         self.paintLayout.addLayout(brushRow)
         edgeRow = qt.QHBoxLayout()
         for label, tip, fn in (("Väx 0,5 mm", "Flyttar hela kanten utåt", lambda: self.applyWholeEffect("Margin", {"MarginSizeMm": 0.5})),
                                ("Krymp 0,5 mm", "Flyttar hela kanten inåt", lambda: self.applyWholeEffect("Margin", {"MarginSizeMm": -0.5})),
                                ("Jämna kanter", "Tar bort hack och små utstickare",
-                                lambda: self.applyWholeEffect("Smoothing", {"SmoothingMethod": "MEDIAN", "KernelSizeMm": 1.0}))):
+                                lambda: self.applyWholeEffect("Smoothing", {"SmoothingMethod": "MEDIAN", "KernelSizeMm": 1.0})),
+                               ("Fyll mellan snitt", "Måla t.ex. vart 5:e snitt, klicka här så fylls snitten emellan",
+                                self.fillBetweenSlices)):
             b = qt.QPushButton(label)
-            b.toolTip = tip + " (hela strukturen i den här bilden). Ångra med Ctrl+Z."
+            b.toolTip = tip + " (bara strukturen du målar, i den här bilden). Ångra med Ctrl+Z."
             b.connect("clicked()", fn)
             edgeRow.addWidget(b)
         self.paintLayout.addLayout(edgeRow)
@@ -1640,6 +1647,39 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             print("BV4: %s misslyckades (%s)" % (effect, e))
         self.setPaintTool(prev)
 
+    def onSphereToggled(self, on):
+        qt.QSettings().setValue("BV4Strukturer/klot", "1" if on else "0")
+        self.onBrushSize(self.brushSlider.value, save=False)
+
+    def fillBetweenSlices(self):
+        """Fyller snitten mellan de målade snitten, bara för strukturen som målas."""
+        node, name = getattr(self, "paintNode", None), self.paintName
+        if self.segEditor is None or node is None or not name:
+            return
+        prev = self.currentTool()
+        dn = node.GetDisplayNode()
+        seg = node.GetSegmentation()
+        cur = self.segmentId(node, name)
+        hidden = []
+        for i in range(seg.GetNumberOfSegments()):  # verktyget fyller alla synliga strukturer, så dölj de andra
+            sid = seg.GetNthSegmentID(i)
+            if sid != cur and dn is not None and dn.GetSegmentVisibility(sid):
+                dn.SetSegmentVisibility(sid, False)
+                hidden.append(sid)
+        try:
+            self.segEditor.setActiveEffectByName("Fill between slices")
+            py = self.segEditor.activeEffect().self()
+            py.onPreview()
+            py.onApply()
+            self.statusLabel.setText("Fyllde snitten mellan dina målade snitt för <b>%s</b>." % name)
+        except Exception as e:
+            print("BV4: fyll mellan snitt misslyckades (%s)" % e)
+            self.statusLabel.setText("Kunde inte fylla. Måla strukturen i minst två snitt med mellanrum först.")
+        finally:
+            for sid in hidden:
+                dn.SetSegmentVisibility(sid, True)
+            self.setPaintTool(prev)
+
     def onBrushSize(self, value, save=True):
         tool = self.currentTool()
         if save and tool in ("Paint", "Erase"):
@@ -1651,6 +1691,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             eff.setParameter("EraseAllSegments", "1")  # sudda allt under penseln, oavsett struktur
         if effName in ("Paint", "Erase"):
             eff.setCommonParameter("BrushDiameterIsRelative", "N")
+            eff.setCommonParameter("BrushSphere", "1" if self.sphereCheck.checked else "0")
             eff.setCommonParameter("BrushAbsoluteDiameter", str(float(value)))
 
     def removeMask(self, name, bild=None):
