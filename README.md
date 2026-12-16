@@ -12,7 +12,7 @@ Modulen fungerar med vilka bilder som helst som går att öppna i Slicer, till e
 import urllib.request;exec(urllib.request.urlopen("https://raw.githubusercontent.com/alimaascud-alt/Slicer-anatomy-trainer/main/install.py").read())
 ```
 
-Modulen laddas ner, läggs till i Slicer och öppnas direkt. Den finns kvar nästa gång du startar Slicer (under **Modules > BV4 > BV4 Strukturer**). Efter det uppdaterar modulen sig själv: varje gång Slicer startar hämtas senaste versionen i bakgrunden, och den gäller från nästa start.
+Modulen laddas ner, läggs till i Slicer och öppnas direkt. Den finns kvar nästa gång du startar Slicer (under **Modules > BV4 > BV4 Strukturer**). Efter det uppdaterar modulen sig själv: den letar efter ny version när Slicer startar och sedan var 30:e minut, och laddar om sig själv direkt (inte mitt i en placering). Din session fortsätter där du var.
 
 <details><summary>Manuell installation</summary>
 

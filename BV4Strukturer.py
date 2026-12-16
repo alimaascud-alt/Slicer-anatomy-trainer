@@ -12,6 +12,7 @@ import datetime
 import json
 import os
 import re
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -485,6 +486,49 @@ def skickaStatistik(rows):
     threading.Thread(target=run, daemon=True).start()
 
 
+UPDATE_STATE = {"ny": False, "kontroller": 0}
+CHECK_INTERVAL_MS = 30 * 60 * 1000  # leta efter ny version var 30:e minut medan Slicer är öppet
+
+
+def scheduleUpdateCheck(delay_ms):
+    qt.QTimer.singleShot(delay_ms, startUpdateCheck)
+
+
+def startUpdateCheck():
+    UPDATE_STATE["kontroller"] = 0
+    threading.Thread(target=autoUpdate, args=(os.path.abspath(__file__),), daemon=True).start()
+    qt.QTimer.singleShot(2000, reloadWhenUpdated)
+
+
+def reloadWhenUpdated():
+    """Körs i huvudtråden med timer: laddar om modulen när en ny version har hämtats,
+    så att en enda start av Slicer räcker. Väntar om man håller på att placera."""
+    UPDATE_STATE["kontroller"] += 1
+    if not UPDATE_STATE["ny"]:
+        if UPDATE_STATE["kontroller"] < 60:  # nedladdningen tar sekunder; vänta högst 2 minuter
+            qt.QTimer.singleShot(2000, reloadWhenUpdated)
+        else:
+            scheduleUpdateCheck(CHECK_INTERVAL_MS)
+        return
+    widget = getattr(slicer.modules, "BV4StrukturerWidget", None)
+    busy = qt.QApplication.activeModalWidget() is not None  # t.ex. en öppen fildialog
+    if busy or (widget is not None and (getattr(widget, "pendingName", None) or getattr(widget, "loadingSession", False))):
+        qt.QTimer.singleShot(2000, reloadWhenUpdated)  # vänta tills placeringen är klar
+        return
+    UPDATE_STATE["ny"] = False
+    try:
+        if widget is not None:
+            widget.flushSave()
+            slicer.bv4ReloadState = widget.reloadState()
+        slicer.util.reloadScriptedModule("BV4Strukturer")
+        print("BV4 Strukturer: uppdaterad till senaste versionen.")
+    except Exception as e:
+        print("BV4 Strukturer: kunde inte ladda om (%s). Starta om Slicer." % e)
+    # fortsätt leta i den nya versionen (eller i den här om omladdningen misslyckades)
+    new = sys.modules.get("BV4Strukturer")
+    getattr(new, "scheduleUpdateCheck", scheduleUpdateCheck)(CHECK_INTERVAL_MS)
+
+
 def autoUpdate(path):
     """Hämtar senaste versionen från GitHub i bakgrunden. Gäller från nästa start av Slicer.
     Lägg en fil som heter ingen_autouppdatering i modulmappen för att stänga av."""
@@ -503,7 +547,8 @@ def autoUpdate(path):
         with open(tmp, "wb") as f:
             f.write(new)
         os.replace(tmp, path)
-        print("BV4 Strukturer: ny version hämtad, gäller nästa gång Slicer startas.")
+        UPDATE_STATE["ny"] = True
+        print("BV4 Strukturer: ny version hämtad, laddar om modulen.")
     except Exception as e:
         print("BV4 Strukturer: kunde inte söka efter uppdatering (%s)" % e)
 
@@ -521,7 +566,7 @@ class BV4Strukturer(ScriptedLoadableModule):
             "Dubbelklick hoppar till markeringen. Allt sparas automatiskt i sessioner."
         )
         parent.acknowledgementText = "Strukturlistan är inbäddad i modulen."
-        threading.Thread(target=autoUpdate, args=(os.path.abspath(__file__),), daemon=True).start()
+        startUpdateCheck()
 
 
 class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
@@ -762,9 +807,17 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.onModuleChanged()
         self.fillUsers()
         self.updateAccountUi()
+        st = getattr(slicer, "bv4ReloadState", None)
+        if st:
+            slicer.bv4ReloadState = None
+            try:
+                self.restoreAfterReload(st)
+            except Exception as e:
+                print("BV4 Strukturer: kunde inte återställa efter uppdatering (%s)" % e)
 
     def cleanup(self):
         self.flushSave()
+        self.user = None  # en gammal widget efter omladdning ska aldrig spara igen
         for sc in self.shortcuts:
             sc.setParent(None)
         self.shortcuts = []
@@ -772,6 +825,31 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
     def exit(self):
         self.flushSave()
+
+    def reloadState(self):
+        if not self.user:
+            return None
+        return {"user": self.user, "session": (self.session or {}).get("id"),
+                "bild": self.currentImageName(), "modul": self.moduleCombo.currentIndex}
+
+    def restoreAfterReload(self, st):
+        """Fortsätt där man var efter en automatisk uppdatering. Markeringarna finns kvar i scenen."""
+        self.user = st["user"]
+        self.updateAccountUi()
+        try:
+            with open(self.sessionPath(st["session"]), encoding="utf-8") as f:
+                self.session = json.load(f)
+        except Exception:
+            self.startNewSession(clear=False)
+        self.selectImageByName(st.get("bild"))
+        if st.get("modul") is not None:
+            self.moduleCombo.setCurrentIndex(st["modul"])
+        self.observeNode(self.markupsNode())
+        self.updateVisibility()
+        self.refreshMarks()
+        self.refreshSessions()
+        self.updateSessionLabel()
+        self.statusLabel.setText("Modulen uppdaterades till senaste versionen. Du kan fortsätta där du var.")
 
     def enter(self):
         self.migrateOldNodes()
