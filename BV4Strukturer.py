@@ -453,7 +453,8 @@ CAT_ROLE = qt.Qt.UserRole + 1
 ATTR_MODUL = "BV4.modul"
 ATTR_BILD = "BV4.bild"
 NO_IMAGE = "(ingen bild)"
-MAX_TRACE = 100  # max punkter per struktur och bild i följ-läget
+MAX_TRACE = 200  # max punkter per struktur och bild i följ-läget
+DRAW_STEP_MM = 2.0  # avstånd mellan punkter när man ritar
 UPDATE_URL = "https://raw.githubusercontent.com/alimaascud-alt/Slicer-anatomy-trainer/main/BV4Strukturer.py"
 
 # Anonym statistik: markeringarna skickas till kursens databas. Nyckeln är publik och får bara
@@ -581,6 +582,9 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.loadingSession = False
         self.saveTimer = None
         self.shortcuts = []
+        self.drawTags = []  # (interactor, tag) för rit-läget
+        self.drawing = False
+        self.lastDrawRas = None
 
     # ================================================================== UI
     def setup(self):
@@ -726,7 +730,11 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                                    "i stället för att flytta den. Esc eller högerklick avslutar.")
         self.undoPointButton = qt.QPushButton("Ta bort senaste punkt")
         self.undoPointButton.toolTip = "Tar bort den senast lagda punkten för vald struktur i den här bilden"
+        self.drawCheck = qt.QCheckBox("Rita")
+        self.drawCheck.toolTip = ("Med Följ strukturen: håll ned vänster musknapp och dra längs strukturen, "
+                                  "så läggs en punkt var %g:e mm. Avbryt placering avslutar." % DRAW_STEP_MM)
         traceRow.addWidget(self.traceCheck)
+        traceRow.addWidget(self.drawCheck)
         traceRow.addWidget(self.undoPointButton)
         form.addLayout(traceRow)
 
@@ -779,7 +787,8 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.cancelButton.connect("clicked()", self.cancelPlacing)
         self.hideLabelsCheck.connect("toggled(bool)", self.onHideLabels)
         self.sizeSlider.connect("valueChanged(double)", self.onPointSize)
-        self.traceCheck.connect("toggled(bool)", lambda on: self.cancelPlacing())
+        self.traceCheck.connect("toggled(bool)", self.onTraceToggled)
+        self.drawCheck.connect("toggled(bool)", self.onDrawToggled)
         self.undoPointButton.connect("clicked()", self.onUndoPoint)
         interactionNode = slicer.app.applicationLogic().GetInteractionNode()
         if interactionNode:
@@ -817,6 +826,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                 print("BV4 Strukturer: kunde inte återställa efter uppdatering (%s)" % e)
 
     def cleanup(self):
+        self.stopDrawObservers()
         self.flushSave()
         self.user = None  # en gammal widget efter omladdning ska aldrig spara igen
         for sc in self.shortcuts:
@@ -1153,6 +1163,16 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         selectionNode.SetActivePlaceNodeID(node.GetID())
         interactionNode = slicer.app.applicationLogic().GetInteractionNode()
         trace = self.traceCheck.checked
+        if trace and self.drawCheck.checked:
+            interactionNode.SetPlaceModePersistence(0)
+            if interactionNode.GetCurrentInteractionMode() == interactionNode.Place:
+                interactionNode.SetCurrentInteractionMode(interactionNode.ViewTransform)
+            self.startDrawObservers()
+            self.statusLabel.setText(
+                "Rita: <b>%s</b> i <i>%s</i> (%d punkter). Håll ned vänster musknapp och dra längs strukturen. "
+                "Klicka på Avbryt placering när du är klar."
+                % (name, self.currentImageName(), len(self.pointIndices(node, name))))
+            return
         interactionNode.SetPlaceModePersistence(1 if trace else 0)
         interactionNode.SetCurrentInteractionMode(interactionNode.Place)
         if trace:
@@ -1170,6 +1190,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
     def cancelPlacing(self):
         self.pendingName = None
         self.pendingCategory = None
+        self.stopDrawObservers()
         interactionNode = slicer.app.applicationLogic().GetInteractionNode()
         if interactionNode:
             interactionNode.SetPlaceModePersistence(0)
@@ -1214,12 +1235,105 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
 
     def onInteractionModeChanged(self, caller, event):
         """I följ-läget avslutar Esc/högerklick placeringen; glöm då vilken struktur som följdes."""
+        if self.drawCheck.checked:
+            return  # rit-läget använder inte Slicers placeringsläge
         if self.pendingName and self.traceCheck.checked and caller.GetCurrentInteractionMode() != caller.Place:
             name = self.pendingName
             self.cancelPlacing()
             node = self.markupsNode(create=False)
             n = len(self.pointIndices(node, name)) if node else 0
             self.statusLabel.setText("Klar: <b>%s</b>, %d punkter i <i>%s</i>." % (name, n, self.currentImageName()))
+
+    # ------------------------------------------------------------ rit-läge
+    def onTraceToggled(self, on):
+        if not on and self.drawCheck.checked:
+            self.drawCheck.checked = False
+        self.cancelPlacing()
+
+    def onDrawToggled(self, on):
+        if on and not self.traceCheck.checked:
+            self.traceCheck.checked = True  # rita är ett sätt att följa en struktur
+        self.cancelPlacing()
+
+    def sliceWidgets(self):
+        lm = slicer.app.layoutManager()
+        out = []
+        for name in lm.sliceViewNames():
+            w = lm.sliceWidget(name)
+            if w is not None:
+                out.append(w)
+        return out
+
+    def startDrawObservers(self):
+        self.stopDrawObservers()
+        for sw in self.sliceWidgets():
+            inter = sw.sliceView().interactorStyle().GetInteractor()
+            for ev in ("LeftButtonPressEvent", "MouseMoveEvent", "LeftButtonReleaseEvent"):
+                cb = (lambda w: lambda caller, event: self.onDrawEvent(w, caller, event))(sw)
+                tag = inter.AddObserver(ev, cb, 10.0)  # före Slicers egen hantering
+                self.drawTags.append((inter, tag))
+
+    def stopDrawObservers(self):
+        for inter, tag in getattr(self, "drawTags", []):
+            try:
+                inter.RemoveObserver(tag)
+            except Exception:
+                pass
+        self.drawTags = []
+        self.drawing = False
+        self.lastDrawRas = None
+
+    @staticmethod
+    def eventRas(sliceWidget, interactor):
+        x, y = interactor.GetEventPosition()
+        xyToRas = sliceWidget.sliceLogic().GetSliceNode().GetXYToRAS()
+        ras = xyToRas.MultiplyPoint((x, y, 0, 1))
+        return list(ras[:3])
+
+    def abortEvent(self, interactor):
+        for inter, tag in self.drawTags:
+            if inter is interactor:
+                cmd = inter.GetCommand(tag)
+                if cmd is not None:
+                    cmd.SetAbortFlag(1)
+
+    def onDrawEvent(self, sliceWidget, interactor, event):
+        if not self.pendingName:
+            return
+        if event == "LeftButtonPressEvent":
+            self.drawing = True
+            self.lastDrawRas = None
+            self.addDrawPoint(self.eventRas(sliceWidget, interactor))
+        elif event == "MouseMoveEvent":
+            if not self.drawing:
+                return
+            ras = self.eventRas(sliceWidget, interactor)
+            last = self.lastDrawRas
+            if last is None or sum((a - b) ** 2 for a, b in zip(ras, last)) >= DRAW_STEP_MM ** 2:
+                self.addDrawPoint(ras)
+        elif event == "LeftButtonReleaseEvent":
+            if not self.drawing:
+                return
+            self.drawing = False
+            self.refreshMarks()
+            self.scheduleSave()
+        self.abortEvent(interactor)  # ingen fönsternivå eller panorering medan man ritar
+
+    def addDrawPoint(self, ras):
+        node = self.markupsNode()
+        name = self.pendingName
+        n = len(self.pointIndices(node, name))
+        if n >= MAX_TRACE:
+            self.statusLabel.setText("Max %d punkter per struktur och bild." % MAX_TRACE)
+            return
+        self.loadingSession = True  # så att onPointDefined inte hanterar punkten en gång till
+        try:
+            k = node.AddControlPoint(vtk.vtkVector3d(*ras), name)
+            node.SetNthControlPointDescription(k, self.pendingCategory or "")
+        finally:
+            self.loadingSession = False
+        self.lastDrawRas = ras
+        self.statusLabel.setText("Rita: <b>%s</b> i <i>%s</i> (%d punkter)." % (name, self.currentImageName(), n + 1))
 
     def onUndoPoint(self):
         name = self.pendingName or self.selectedName()
