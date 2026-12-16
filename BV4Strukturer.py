@@ -497,7 +497,7 @@ def skickaStatistik(rows):
 
 
 UPDATE_STATE = {"ny": False, "kontroller": 0}
-VERSION = "hologram-7"
+VERSION = "hologram-8"
 CHECK_INTERVAL_MS = 30 * 60 * 1000  # leta efter ny version var 30:e minut medan Slicer är öppet
 
 
@@ -858,6 +858,24 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             b.connect("clicked()", fn)
             edgeRow.addWidget(b)
         self.paintLayout.addLayout(edgeRow)
+        spreadRow = qt.QHBoxLayout()
+        self.spreadButton = qt.QPushButton("Sprid till närliggande snitt")
+        self.spreadButton.toolTip = ("Måla strukturen i ett snitt och klicka. Slicer fyller i snitten ovanför och under "
+                                     "utifrån bilden (Grow from seeds). Ett förslag: sudda eller ångra om det blir fel.")
+        self.spreadButton.connect("clicked()", self.spreadToNeighbours)
+        spreadRow.addWidget(self.spreadButton)
+        spreadRow.addWidget(qt.QLabel("±mm:"))
+        self.spreadSpin = qt.QDoubleSpinBox()
+        self.spreadSpin.minimum = 1.0
+        self.spreadSpin.maximum = 30.0
+        self.spreadSpin.singleStep = 1.0
+        self.spreadSpin.value = 5.0
+        spreadRow.addWidget(self.spreadSpin)
+        self.undoSpreadButton = qt.QPushButton("Ångra spridning")
+        self.undoSpreadButton.enabled = False
+        self.undoSpreadButton.connect("clicked()", self.undoSpread)
+        spreadRow.addWidget(self.undoSpreadButton)
+        self.paintLayout.addLayout(spreadRow)
         self.removeMaskButton = qt.QPushButton("Ta bort hologrammet för strukturen")
         self.removeMaskButton.toolTip = "Tar bort det målade området för strukturen i den här bilden"
         self.removeMaskButton.connect("clicked()", self.onRemoveMask)
@@ -1665,6 +1683,99 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             return 0
         value = s.GetLabelValue() if hasattr(s, "GetLabelValue") else 1
         return int((vtk_to_numpy(img.GetPointData().GetScalars()) == value).sum())
+
+    @staticmethod
+    def dilate2d(m, steps):
+        """Binär dilatation i snittplanet (axlar 1, 2) utan scipy."""
+        import numpy as np
+        out = m.copy()
+        for _ in range(int(steps)):
+            g = out.copy()
+            g[:, 1:, :] |= out[:, :-1, :]
+            g[:, :-1, :] |= out[:, 1:, :]
+            g[:, :, 1:] |= out[:, :, :-1]
+            g[:, :, :-1] |= out[:, :, 1:]
+            out = g
+        return np.asarray(out, dtype=bool)
+
+    def spreadToNeighbours(self):
+        """Sprider strukturen från de målade snitten till närliggande snitt med Grow from seeds.
+        Frön: strukturen själv + en ring runt den (bakgrund) och lock ±N mm bort, så att den inte rinner iväg."""
+        import numpy as np
+        node, name = getattr(self, "paintNode", None), self.paintName
+        vol = self.currentVolume()
+        if self.segEditor is None or node is None or not name or vol is None:
+            return
+        segId = self.segmentId(node, name)
+        try:
+            arr = slicer.util.arrayFromSegmentBinaryLabelmap(node, segId, vol) > 0
+        except Exception as e:
+            self.statusLabel.setText("Den här Slicer-versionen klarar inte spridningen (%s)." % e)
+            return
+        if not arr.any():
+            self.statusLabel.setText("Måla strukturen i minst ett snitt först.")
+            return
+        # snittaxeln = den axel där målningen täcker minst antal plan
+        spans = [len(np.unique(np.nonzero(arr)[a])) for a in range(3)]
+        axis = int(np.argmin(spans))
+        a = np.moveaxis(arr, axis, 0)
+        spacing = vol.GetSpacing()[::-1]  # (k, j, i) som arrayen
+        sp = spacing[axis]
+        inplane = min(s for k, s in enumerate(spacing) if k != axis)
+        planes = np.nonzero(a.any(axis=(1, 2)))[0]
+        n = max(1, int(round(self.spreadSpin.value / sp)))
+        lo, hi = max(0, planes.min() - n), min(a.shape[0] - 1, planes.max() + n)
+        foot = a.any(axis=0)[None]
+        inner = self.dilate2d(foot, max(2, round(3.0 / inplane)))[0]
+        outer = self.dilate2d(foot, max(3, round(4.5 / inplane)))[0]
+        bg = np.zeros(a.shape, dtype=np.uint8)
+        bg[lo:hi + 1] = (outer & ~inner)
+        for cap in (lo - 1, hi + 1):
+            if 0 <= cap < a.shape[0]:
+                bg[cap] = outer
+        bg[a] = 0
+        prev = self.currentTool()
+        seg = node.GetSegmentation()
+        dn = node.GetDisplayNode()
+        self.spreadBackup = (node, name, arr.astype(np.uint8))
+        bgId = seg.AddEmptySegment("", "BV4 bakgrund", (0.2, 0.2, 0.2))
+        hidden = []
+        try:
+            slicer.util.updateSegmentBinaryLabelmapFromArray(np.moveaxis(bg, 0, axis), node, bgId, vol)
+            for i in range(seg.GetNumberOfSegments()):
+                sid = seg.GetNthSegmentID(i)
+                if sid not in (segId, bgId) and dn is not None and dn.GetSegmentVisibility(sid):
+                    dn.SetSegmentVisibility(sid, False)
+                    hidden.append(sid)
+            self.segEditor.setActiveEffectByName("Grow from seeds")
+            py = self.segEditor.activeEffect().self()
+            py.onPreview()
+            py.onApply()
+            self.undoSpreadButton.enabled = True
+            self.statusLabel.setText("Spred <b>%s</b> ±%.0f mm. Det är ett förslag: sudda det som är fel, eller klicka "
+                                     "Ångra spridning." % (name, self.spreadSpin.value))
+        except Exception as e:
+            print("BV4: spridning misslyckades (%s)" % e)
+            self.statusLabel.setText("Spridningen misslyckades: %s" % e)
+        finally:
+            if seg.GetSegment(bgId) is not None:
+                seg.RemoveSegment(bgId)
+            for sid in hidden:
+                dn.SetSegmentVisibility(sid, True)
+            self.setPaintTool(prev)
+
+    def undoSpread(self):
+        backup = getattr(self, "spreadBackup", None)
+        if not backup:
+            return
+        node, name, arr = backup
+        sid = self.segmentId(node, name)
+        vol = self.currentVolume()
+        if sid and vol is not None:
+            slicer.util.updateSegmentBinaryLabelmapFromArray(arr, node, sid, vol)
+            self.statusLabel.setText("Spridningen för <b>%s</b> är ångrad." % name)
+        self.spreadBackup = None
+        self.undoSpreadButton.enabled = False
 
     def onSphereToggled(self, on):
         qt.QSettings().setValue("BV4Strukturer/klot", "1" if on else "0")
