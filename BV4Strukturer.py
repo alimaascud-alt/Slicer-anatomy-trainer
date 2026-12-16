@@ -455,8 +455,8 @@ UPDATE_URL = "https://raw.githubusercontent.com/alimaascud-alt/Slicer-anatomy-tr
 
 # Anonym statistik: markeringarna skickas till kursens databas. Nyckeln är publik och får bara
 # anropa funktionen spara_val (skriva). Den kan inte läsa något, och facit finns inte där.
-STAT_URL = "https://jgydpyingfxmskqhmfmh.supabase.co"
-STAT_KEY = "sb_publishable_C78x3QEXJNcU2NaP8fdRHQ_07BXgnW9"  # publik nyckel, får bara anropa spara_val
+STAT_URL = "https://ztbxyhimewywcfohlmtr.supabase.co"
+STAT_KEY = ""  # publishable key (sb_publishable_...), får bara anropa spara_val
 STAT_VERSION = 1
 
 
