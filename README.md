@@ -46,6 +46,9 @@ Modulen laddas ner, läggs till i Slicer och öppnas direkt. Den finns kvar näs
 
 Strukturerna ligger inbäddade i `BV4Strukturer.py`.
 
+## Anonym statistik
+Varje sparad session skickas också anonymt till kursens databas: strukturnamn, bild och koordinat, plus ett slumpat id per konto (inget namn). Inget facit eller rättning skickas tillbaka. Vill du stänga av det, lägg en tom fil som heter `ingen_statistik` i modulmappen. Databasens uppsättning finns i `statistik.sql`.
+
 ## Uppdatera
 Installerat med raden ovan: inget att göra, modulen uppdaterar sig själv vid start (ny version gäller från starten efter). Vill du stänga av det, lägg en tom fil som heter `ingen_autouppdatering` i modulmappen.
 

@@ -14,6 +14,7 @@ import os
 import re
 import threading
 import urllib.request
+import uuid
 
 import ctk
 import qt
@@ -452,6 +453,34 @@ ATTR_BILD = "BV4.bild"
 NO_IMAGE = "(ingen bild)"
 UPDATE_URL = "https://raw.githubusercontent.com/alimaascud-alt/Slicer-anatomy-trainer/main/BV4Strukturer.py"
 
+# Anonym statistik: markeringarna skickas till kursens databas. Nyckeln är publik och får bara
+# anropa funktionen spara_val (skriva). Den kan inte läsa något, och facit finns inte där.
+STAT_URL = ""  # https://<projekt>.supabase.co
+STAT_KEY = ""  # publishable key (sb_publishable_...)
+STAT_VERSION = 1
+
+
+def statistikPa(folder):
+    return bool(STAT_URL and STAT_KEY) and not os.path.exists(os.path.join(folder, "ingen_statistik"))
+
+
+def skickaStatistik(rows):
+    """Skickar sessioner anonymt i bakgrunden. Fel ignoreras, nästa sparning försöker igen."""
+    def run():
+        for row in rows:
+            try:
+                req = urllib.request.Request(
+                    STAT_URL.rstrip("/") + "/rest/v1/rpc/spara_val",
+                    data=json.dumps(row).encode("utf-8"),
+                    headers={"apikey": STAT_KEY, "Authorization": "Bearer " + STAT_KEY,
+                             "Content-Type": "application/json"},
+                    method="POST")
+                urllib.request.urlopen(req, timeout=15).read()
+            except Exception as e:
+                print("BV4: kunde inte skicka statistik (%s)" % e)
+                return
+    threading.Thread(target=run, daemon=True).start()
+
 
 def autoUpdate(path):
     """Hämtar senaste versionen från GitHub i bakgrunden. Gäller från nästa start av Slicer.
@@ -543,6 +572,12 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.logoutButton = qt.QPushButton("Logga ut")
         ur.addWidget(self.logoutButton)
         acc.addWidget(self.userRow)
+
+        if statistikPa(os.path.dirname(os.path.abspath(__file__))):
+            note = qt.QLabel("<small>Dina markeringar skickas anonymt (utan namn) till kursens databas "
+                             "för statistik. Du får inget facit eller rättning tillbaka.</small>")
+            note.setWordWrap(True)
+            acc.addWidget(note)
 
         self.sessionTree = qt.QTreeWidget()
         self.sessionTree.setHeaderLabels(["Session", "Bilder"] + [m.replace("Modul ", "M") for m in STRUKTURER])
@@ -1136,6 +1171,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.updateAccountUi()
         loaded = self.autoLoadScene()
         sessions = self.readSessions()
+        self.skickaSessioner(sessions)
         if sessions:
             self.openSessionById(sessions[0]["id"])
         else:
@@ -1336,8 +1372,30 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self.session, f, ensure_ascii=False, indent=1)
         os.replace(tmp, path)
+        self.skickaSessioner([self.session])
         self.updateSessionLabel()
         self.refreshSessions()
+
+    def anonymId(self):
+        """Slumpat id per konto, så att sessioner kan räknas utan att namnet skickas."""
+        data = self.readAccount()
+        if not data.get("anonym_id"):
+            data["anonym_id"] = str(uuid.uuid4())
+            self.writeAccount(data)
+        return data["anonym_id"]
+
+    def skickaSessioner(self, sessions):
+        if not self.user or not statistikPa(os.path.dirname(os.path.abspath(__file__))):
+            return
+        try:
+            klient = self.anonymId()
+            rows = [{"p_klient": klient, "p_session": s["id"], "p_andrad": s.get("andrad") or s.get("skapad"),
+                     "p_punkter": s.get("punkter") or {}, "p_version": STAT_VERSION}
+                    for s in sessions if s.get("id") and any((s.get("punkter") or {}).values())]
+            if rows:
+                skickaStatistik(rows)
+        except Exception as e:
+            print("BV4: kunde inte förbereda statistik (%s)" % e)
 
     def updateSessionLabel(self):
         if not self.session:
