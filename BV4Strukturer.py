@@ -628,7 +628,7 @@ PROV_PUNKTER = json.loads(r'''[{"namn":"Substantia nigra","bild":"Big brain 400 
 
 
 def arRyggbild(namn):
-    """Bilderna i kursens Ryggmärg.mrb heter sub-01_T2TSE, sub-09_CISS, sub-barcelona06_T1w."""
+    """Ryggmärgsbilder känns igen på namnet (sub-..., rygg, spin)."""
     return bool(re.search(r"(?i)^sub-|rygg|spin", namn or ""))
 
 
