@@ -452,6 +452,7 @@ NAME_ROLE = qt.Qt.UserRole
 CAT_ROLE = qt.Qt.UserRole + 1
 ATTR_MODUL = "BV4.modul"
 ATTR_BILD = "BV4.bild"
+ATTR_SPAR = "BV4.spar"  # extra punkter för en struktur (följ/rita) ligger i en egen lista utan namn
 NO_IMAGE = "(ingen bild)"
 MAX_TRACE = 200  # max punkter per struktur och bild i följ-läget
 DRAW_STEP_MM = 2.0  # avstånd mellan punkter när man ritar
@@ -961,7 +962,8 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         modul = modul or self.currentModule()
         bild = bild or self.currentImageName()
         for n in self.bv4Nodes():
-            if n.GetAttribute(ATTR_MODUL) == modul and n.GetAttribute(ATTR_BILD) == bild:
+            if (n.GetAttribute(ATTR_MODUL) == modul and n.GetAttribute(ATTR_BILD) == bild
+                    and not n.GetAttribute(ATTR_SPAR)):
                 return n
         if not create:
             return None
@@ -978,6 +980,66 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             dn.SetVisibility(bild == self.currentImageName() and modul == self.currentModule())
         return node
 
+    def traceNode(self, name, create=True, modul=None, bild=None):
+        """Lista för en strukturs extra punkter: halvgenomskinliga, utan namn, så att det ritade
+        syns som ett färgat spår över strukturen och namnet bara står vid första punkten."""
+        modul = modul or self.currentModule()
+        bild = bild or self.currentImageName()
+        for n in self.bv4Nodes():
+            if (n.GetAttribute(ATTR_SPAR) == name and n.GetAttribute(ATTR_MODUL) == modul
+                    and n.GetAttribute(ATTR_BILD) == bild):
+                return n
+        if not create:
+            return None
+        node = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsFiducialNode", "BV4 spår %s – %s" % (name, bild))
+        node.SetAttribute(ATTR_MODUL, modul)
+        node.SetAttribute(ATTR_BILD, bild)
+        node.SetAttribute(ATTR_SPAR, name)
+        node.SetLocked(True)
+        node.CreateDefaultDisplayNodes()
+        dn = node.GetDisplayNode()
+        if dn:
+            dn.SetSelectedColor(1.0, 0.85, 0.0)
+            dn.SetColor(1.0, 0.85, 0.0)
+            self.applyTraceLook(dn)
+            dn.SetVisibility(bild == self.currentImageName() and modul == self.currentModule())
+        return node
+
+    def applyTraceLook(self, dn):
+        dn.SetPointLabelsVisibility(False)
+        dn.SetOpacity(0.45)
+        try:
+            dn.SetGlyphTypeFromString("Sphere3D")
+        except Exception:
+            pass
+        dn.SetUseGlyphScale(False)
+        dn.SetGlyphSize(max(1.0, self.sizeSlider.value))  # mm; punkterna ligger var 2:a mm och flyter ihop
+
+    def allIndices(self, name):
+        """[(lista, index)] för strukturens punkter i aktuell bild och modul, första punkten först."""
+        out = []
+        main = self.markupsNode(create=False)
+        if main is not None:
+            out += [(main, i) for i in self.pointIndices(main, name)]
+        tr = self.traceNode(name, create=False)
+        if tr is not None:
+            out += [(tr, i) for i in self.definedIndices(tr)]
+        return out
+
+    def addPointFor(self, name, category, ras):
+        """Första punkten i huvudlistan (med namn), resten i strukturens spår."""
+        main = self.markupsNode()
+        if self.pointIndices(main, name):
+            node = self.traceNode(name)
+        else:
+            node = main
+        self.loadingSession, was = True, self.loadingSession
+        try:
+            k = node.AddControlPoint(vtk.vtkVector3d(*ras), name)
+            node.SetNthControlPointDescription(k, category or "")
+        finally:
+            self.loadingSession = was
+
     def migrateOldNodes(self):
         """Markeringar från första versionen (utan bild) knyts till aktuell bild."""
         for modul in STRUKTURER:
@@ -993,8 +1055,11 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             dn = n.GetDisplayNode()
             if dn:
                 dn.SetVisibility(n.GetAttribute(ATTR_BILD) == img and n.GetAttribute(ATTR_MODUL) == mod)
-                dn.SetPointLabelsVisibility(not self.hideLabelsCheck.checked)
-                self.applyPointSize(dn)
+                if n.GetAttribute(ATTR_SPAR):
+                    self.applyTraceLook(dn)
+                else:
+                    dn.SetPointLabelsVisibility(not self.hideLabelsCheck.checked)
+                    self.applyPointSize(dn)
 
     def applyPointSize(self, dn):
         size = self.sizeSlider.value
@@ -1008,7 +1073,10 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         for n in self.bv4Nodes():
             dn = n.GetDisplayNode()
             if dn:
-                self.applyPointSize(dn)
+                if n.GetAttribute(ATTR_SPAR):
+                    self.applyTraceLook(dn)
+                else:
+                    self.applyPointSize(dn)
 
     def observeNode(self, node):
         if node is self.observedNode:
@@ -1071,6 +1139,11 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         for i in (self.definedIndices(node) if node else []):
             lbl = node.GetNthControlPointLabel(i)
             counts[lbl] = counts.get(lbl, 0) + 1
+        img, mod = self.currentImageName(), self.currentModule()
+        for tr in self.bv4Nodes():
+            sp = tr.GetAttribute(ATTR_SPAR)
+            if sp and sp in counts and tr.GetAttribute(ATTR_BILD) == img and tr.GetAttribute(ATTR_MODUL) == mod:
+                counts[sp] += len(self.definedIndices(tr))
         here = set(counts)
         elsewhere = self.placedElsewhere(self.currentModule())
         for c in range(self.tree.topLevelItemCount):
@@ -1171,7 +1244,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.statusLabel.setText(
                 "Rita: <b>%s</b> i <i>%s</i> (%d punkter). Håll ned vänster musknapp och dra längs strukturen. "
                 "Klicka på Avbryt placering när du är klar."
-                % (name, self.currentImageName(), len(self.pointIndices(node, name))))
+                % (name, self.currentImageName(), len(self.allIndices(name))))
             return
         interactionNode.SetPlaceModePersistence(1 if trace else 0)
         interactionNode.SetCurrentInteractionMode(interactionNode.Place)
@@ -1179,7 +1252,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.statusLabel.setText(
                 "Följ: <b>%s</b> i <i>%s</i> (%d punkter). Klicka längs strukturen, scrolla mellan snitten "
                 "och klicka igen. Esc eller högerklick avslutar."
-                % (name, self.currentImageName(), len(self.pointIndices(node, name))))
+                % (name, self.currentImageName(), len(self.allIndices(name))))
             return
         verb = "Flytta" if self.pointIndices(node, name) else "Placera"
         self.statusLabel.setText(
@@ -1214,11 +1287,20 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         node.SetNthControlPointLabel(newIndex, name)
         node.SetNthControlPointDescription(newIndex, self.pendingCategory or "")
         if self.traceCheck.checked:
-            n = len(self.pointIndices(node, name))
+            n = len(self.allIndices(name))
             if n > MAX_TRACE:
                 node.RemoveNthControlPoint(newIndex)
                 self.statusLabel.setText("Max %d punkter per struktur och bild." % MAX_TRACE)
                 return
+            if len(self.pointIndices(node, name)) > 1:  # flytta extrapunkten till strukturens spår
+                pos = [0.0, 0.0, 0.0]
+                node.GetNthControlPointPosition(newIndex, pos)
+                self.loadingSession = True
+                try:
+                    node.RemoveNthControlPoint(newIndex)
+                finally:
+                    self.loadingSession = False
+                self.addPointFor(name, self.pendingCategory, pos)
             self.statusLabel.setText("Följ: <b>%s</b> i <i>%s</i> (%d punkter). Esc avslutar."
                                      % (name, self.currentImageName(), n))
             self.refreshMarks()
@@ -1227,6 +1309,9 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         for i in sorted(self.pointIndices(node, name), reverse=True):
             if i != newIndex:
                 node.RemoveNthControlPoint(i)
+        tr = self.traceNode(name, create=False)
+        if tr is not None:  # en enda punkt ersätter ett tidigare spår
+            slicer.mrmlScene.RemoveNode(tr)
         self.pendingName = None
         self.pendingCategory = None
         self.statusLabel.setText("Lagt ut: <b>%s</b> i <i>%s</i>" % (name, self.currentImageName()))
@@ -1240,8 +1325,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         if self.pendingName and self.traceCheck.checked and caller.GetCurrentInteractionMode() != caller.Place:
             name = self.pendingName
             self.cancelPlacing()
-            node = self.markupsNode(create=False)
-            n = len(self.pointIndices(node, name)) if node else 0
+            n = len(self.allIndices(name))
             self.statusLabel.setText("Klar: <b>%s</b>, %d punkter i <i>%s</i>." % (name, n, self.currentImageName()))
 
     # ------------------------------------------------------------ rit-läge
@@ -1320,28 +1404,22 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.abortEvent(interactor)  # ingen fönsternivå eller panorering medan man ritar
 
     def addDrawPoint(self, ras):
-        node = self.markupsNode()
         name = self.pendingName
-        n = len(self.pointIndices(node, name))
+        n = len(self.allIndices(name))
         if n >= MAX_TRACE:
             self.statusLabel.setText("Max %d punkter per struktur och bild." % MAX_TRACE)
             return
-        self.loadingSession = True  # så att onPointDefined inte hanterar punkten en gång till
-        try:
-            k = node.AddControlPoint(vtk.vtkVector3d(*ras), name)
-            node.SetNthControlPointDescription(k, self.pendingCategory or "")
-        finally:
-            self.loadingSession = False
+        self.addPointFor(name, self.pendingCategory, ras)
         self.lastDrawRas = ras
         self.statusLabel.setText("Rita: <b>%s</b> i <i>%s</i> (%d punkter)." % (name, self.currentImageName(), n + 1))
 
     def onUndoPoint(self):
         name = self.pendingName or self.selectedName()
-        node = self.markupsNode(create=False)
-        idx = self.pointIndices(node, name) if (name and node) else []
+        idx = self.allIndices(name) if name else []
         if not idx:
             return
-        node.RemoveNthControlPoint(max(idx))
+        node, i = idx[-1]
+        node.RemoveNthControlPoint(i)
         self.statusLabel.setText("Tog bort senaste punkten för <b>%s</b> (%d kvar)." % (name, len(idx) - 1))
         self.refreshMarks()
         self.scheduleSave()
@@ -1385,6 +1463,9 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.cancelPlacing()
         for i in sorted(self.pointIndices(node, name), reverse=True):
             node.RemoveNthControlPoint(i)
+        tr = self.traceNode(name, create=False)
+        if tr is not None:
+            slicer.mrmlScene.RemoveNode(tr)
         self.statusLabel.setText("Borttagen: <b>%s</b> i <i>%s</i>" % (name, self.currentImageName()))
         self.refreshMarks()
         self.scheduleSave()
@@ -1776,6 +1857,8 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                 for p in pts.get(modul, []):
                     bild = p.get("bild") or data.get("bild") or self.currentImageName()
                     node = self.markupsNode(create=True, modul=modul, bild=bild)
+                    if self.pointIndices(node, p["namn"]):  # fler punkter för samma struktur = spår
+                        node = self.traceNode(p["namn"], create=True, modul=modul, bild=bild)
                     k = node.AddControlPoint(vtk.vtkVector3d(*p["ras"]), p["namn"])
                     node.SetNthControlPointDescription(k, p.get("omrade", ""))
         finally:
