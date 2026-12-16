@@ -497,6 +497,7 @@ def skickaStatistik(rows):
 
 
 UPDATE_STATE = {"ny": False, "kontroller": 0}
+VERSION = "hologram-2"
 CHECK_INTERVAL_MS = 30 * 60 * 1000  # leta efter ny version var 30:e minut medan Slicer är öppet
 
 
@@ -520,13 +521,26 @@ def reloadWhenUpdated():
         else:
             scheduleUpdateCheck(CHECK_INTERVAL_MS)
         return
-    widget = getattr(slicer.modules, "BV4StrukturerWidget", None)
-    busy = qt.QApplication.activeModalWidget() is not None  # t.ex. en öppen fildialog
-    if busy or (widget is not None and (getattr(widget, "pendingName", None) or getattr(widget, "loadingSession", False)
-                                   or getattr(widget, "paintName", None))):
+    widget, busy = moduleBusy()  # placering, målning eller öppen dialog
+    if busy:
         qt.QTimer.singleShot(2000, reloadWhenUpdated)  # vänta tills placeringen är klar
         return
     UPDATE_STATE["ny"] = False
+    reloadNow(widget)
+    # fortsätt leta i den nya versionen (eller i den här om omladdningen misslyckades)
+    new = sys.modules.get("BV4Strukturer")
+    getattr(new, "scheduleUpdateCheck", scheduleUpdateCheck)(CHECK_INTERVAL_MS)
+
+
+def moduleBusy():
+    widget = getattr(slicer.modules, "BV4StrukturerWidget", None)
+    busy = qt.QApplication.activeModalWidget() is not None
+    if widget is not None:
+        busy = busy or any(getattr(widget, a, None) for a in ("pendingName", "loadingSession", "paintName"))
+    return widget, busy
+
+
+def reloadNow(widget):
     try:
         if widget is not None:
             widget.flushSave()
@@ -535,9 +549,39 @@ def reloadWhenUpdated():
         print("BV4 Strukturer: uppdaterad till senaste versionen.")
     except Exception as e:
         print("BV4 Strukturer: kunde inte ladda om (%s). Starta om Slicer." % e)
-    # fortsätt leta i den nya versionen (eller i den här om omladdningen misslyckades)
-    new = sys.modules.get("BV4Strukturer")
-    getattr(new, "scheduleUpdateCheck", scheduleUpdateCheck)(CHECK_INTERVAL_MS)
+
+
+WATCH_GEN = object()
+
+
+def watchOwnFile(gen=None, mtime=None):
+    """Testläge (filen ingen_autouppdatering finns): laddar om modulen direkt när filen byts ut,
+    så att en ny version kan provas utan att starta om Slicer."""
+    gen = gen or WATCH_GEN
+    if getattr(sys.modules.get(__name__), "WATCH_GEN", None) is not gen:
+        return  # en nyare inläsning av modulen har tagit över
+    path = os.path.abspath(__file__)
+    try:
+        m = os.path.getmtime(path)
+    except OSError:
+        m = mtime
+    if mtime is not None and m != mtime and os.path.exists(os.path.join(os.path.dirname(path), "ingen_autouppdatering")):
+        widget, busy = moduleBusy()
+        if busy:
+            qt.QTimer.singleShot(2000, lambda: watchOwnFile(gen, mtime))
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                compile(f.read(), path, "exec")
+        except Exception:
+            mtime = m  # trasig eller halvskriven fil: vänta på nästa
+        else:
+            reloadNow(widget)
+            return
+    qt.QTimer.singleShot(3000, lambda: watchOwnFile(gen, m if mtime is None else mtime))
+
+
+qt.QTimer.singleShot(3000, watchOwnFile)
 
 
 def autoUpdate(path):
@@ -771,6 +815,38 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.paintLayout = qt.QVBoxLayout(self.paintBox)
         self.paintLayout.setContentsMargins(0, 0, 0, 0)
         self.paintBox.setVisible(False)
+        toolRow = qt.QHBoxLayout()
+        self.toolButtons = {}
+        for effect, label, tip in (("Paint", "Pensel", "Måla med en rund pensel"),
+                                   ("Draw", "Rita kontur", "Klicka eller dra runt kanten; högerklick fyller i"),
+                                   ("Level tracing", "Följ kant", "Följer kanten där gråskalan skiftar; klicka för att fylla"),
+                                   ("Erase", "Sudda", "Sudda bort delar av hologrammet")):
+            b = qt.QPushButton(label)
+            b.checkable = True
+            b.toolTip = tip
+            b.connect("clicked()", lambda e=effect: self.setPaintTool(e))
+            toolRow.addWidget(b)
+            self.toolButtons[effect] = b
+        self.paintLayout.addLayout(toolRow)
+        brushRow = qt.QHBoxLayout()
+        brushRow.addWidget(qt.QLabel("Penselstorlek (mm):"))
+        self.brushSlider = ctk.ctkSliderWidget()
+        self.brushSlider.minimum = 0.5
+        self.brushSlider.maximum = 20.0
+        self.brushSlider.singleStep = 0.5
+        self.brushSlider.decimals = 1
+        try:
+            self.brushSlider.value = float(qt.QSettings().value("BV4Strukturer/pensel") or 3.0)
+        except (TypeError, ValueError):
+            self.brushSlider.value = 3.0
+        self.brushSlider.toolTip = "Gäller Pensel och Sudda. Shift + scrollhjul ändrar också storleken."
+        self.brushSlider.connect("valueChanged(double)", self.onBrushSize)
+        brushRow.addWidget(self.brushSlider)
+        self.paintLayout.addLayout(brushRow)
+        self.removeMaskButton = qt.QPushButton("Ta bort hologrammet för strukturen")
+        self.removeMaskButton.toolTip = "Tar bort det målade området för strukturen i den här bilden"
+        self.removeMaskButton.connect("clicked()", self.onRemoveMask)
+        self.paintLayout.addWidget(self.removeMaskButton)
         form.addWidget(self.paintBox)
 
         fileRow = qt.QHBoxLayout()
@@ -834,6 +910,13 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         self.onModuleChanged()
         self.fillUsers()
         self.updateAccountUi()
+        folder = os.path.dirname(os.path.abspath(__file__))
+        if os.path.exists(os.path.join(folder, "ingen_autouppdatering")):
+            try:
+                with open(os.path.join(folder, "senast_laddad.txt"), "w", encoding="utf-8") as f:
+                    f.write("%s %s\n" % (VERSION, datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+            except OSError:
+                pass
         st = getattr(slicer, "bv4ReloadState", None)
         if st:
             slicer.bv4ReloadState = None
@@ -1430,7 +1513,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
                    "setMasterVolumeNodeSelectorVisible", "setSwitchToSegmentationsButtonVisible"):
             if hasattr(ed, fn):
                 getattr(ed, fn)(False)
-        ed.setEffectNameOrder(["Paint", "Erase"])
+        ed.setEffectNameOrder(["Paint", "Draw", "Level tracing", "Erase"])
         ed.unorderedEffectsVisible = False
         for objName in ("SegmentsTableView", "AddSegmentButton", "RemoveSegmentButton", "CreateSurfaceButton",
                         "Show3DButton", "SegmentationNodeComboBox", "SourceVolumeNodeComboBox",
@@ -1460,15 +1543,56 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
         else:
             ed.setMasterVolumeNode(vol)
         ed.setCurrentSegmentID(segId)
-        ed.setActiveEffectByName("Paint")
         self.paintName = name
         self.paintNode = node
+        self.setPaintTool("Paint")
         self.updateVisibility()
         parts = [d for d in DELAR.get(name, [])]
         extra = (" Består av %s; målar du delarna räknas %s ut automatiskt." % (", ".join(parts), name)) if parts else ""
         self.statusLabel.setText(
-            "Måla: <b>%s</b> i <i>%s</i>. Håll ned vänster musknapp och måla. Välj Erase för att sudda. "
-            "Klicka på Avbryt placering när du är klar.%s" % (name, self.currentImageName(), extra))
+            "Måla: <b>%s</b> i <i>%s</i>. Pensel: håll ned vänster musknapp. Rita kontur: dra runt kanten och "
+            "högerklicka för att fylla. Sudda tar bort. Klicka på Avbryt placering när du är klar.%s" % (name, self.currentImageName(), extra))
+
+    def setPaintTool(self, effect):
+        for e, b in getattr(self, "toolButtons", {}).items():
+            b.checked = (e == effect)
+        if self.segEditor is None or not self.paintName:
+            return
+        self.segEditor.setActiveEffectByName(effect)
+        self.onBrushSize(self.brushSlider.value, save=False)
+
+    def onBrushSize(self, value, save=True):
+        if save:
+            qt.QSettings().setValue("BV4Strukturer/pensel", value)
+        eff = self.segEditor.activeEffect() if self.segEditor is not None else None
+        effName = getattr(eff, "name", "") if eff is not None else ""
+        effName = effName() if callable(effName) else effName
+        if effName in ("Paint", "Erase"):
+            eff.setCommonParameter("BrushDiameterIsRelative", "N")
+            eff.setCommonParameter("BrushAbsoluteDiameter", str(float(value)))
+
+    def removeMask(self, name, bild=None):
+        node = self.maskNode(bild, create=False)
+        sid = self.segmentId(node, name)
+        if not sid:
+            return False
+        node.GetSegmentation().RemoveSegment(sid)
+        self.maskDirty = True
+        self.updatePainted()
+        return True
+
+    def onRemoveMask(self):
+        name = self.paintName or self.selectedName()
+        if not name:
+            return
+        painting = self.paintName == name
+        if painting:
+            self.stopPainting()
+        removed = self.removeMask(name)
+        self.refreshMarks()
+        self.scheduleSave()
+        self.statusLabel.setText(("Hologrammet för <b>%s</b> i <i>%s</i> är borttaget." if removed else
+                                  "<b>%s</b> har inget hologram i <i>%s</i>.") % (name, self.currentImageName()))
 
     def stopPainting(self):
         if self.segEditor is not None and self.paintName:
@@ -1672,14 +1796,15 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
     def onDelete(self):
         name = self.selectedName()
         node = self.markupsNode(create=False)
-        if not name or node is None:
+        if not name:
             return
         self.cancelPlacing()
-        for i in sorted(self.pointIndices(node, name), reverse=True):
+        for i in (sorted(self.pointIndices(node, name), reverse=True) if node is not None else []):
             node.RemoveNthControlPoint(i)
         tr = self.traceNode(name, create=False)
         if tr is not None:
             slicer.mrmlScene.RemoveNode(tr)
+        self.removeMask(name)
         self.statusLabel.setText("Borttagen: <b>%s</b> i <i>%s</i>" % (name, self.currentImageName()))
         self.refreshMarks()
         self.scheduleSave()
