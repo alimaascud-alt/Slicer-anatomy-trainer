@@ -725,6 +725,7 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             pass
 
         self.syncVolumeSelectorToViews()
+        self.observeViews()
         self.migrateOldNodes()
         self.onModuleChanged()
         self.fillUsers()
@@ -762,6 +763,21 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             return slicer.mrmlScene.GetNodeByID(vid) if vid else None
         except Exception:
             return None
+
+    def observeViews(self):
+        """Byts bilden i snittvyerna (lagerväljaren i vyn) följer modulens Bild med,
+        så att nya markeringar aldrig sparas på fel bild."""
+        try:
+            cn = slicer.app.layoutManager().sliceWidget("Red").sliceLogic().GetSliceCompositeNode()
+        except Exception:
+            return
+        if cn is not None and not self.hasObserver(cn, vtk.vtkCommand.ModifiedEvent, self.onViewsChanged):
+            self.addObserver(cn, vtk.vtkCommand.ModifiedEvent, self.onViewsChanged)
+
+    def onViewsChanged(self, caller, event):
+        bg = self.backgroundVolume()
+        if bg is not None and bg is not self.volumeSelector.currentNode():
+            self.volumeSelector.setCurrentNode(bg)  # kör onVolumeChanged: rätt lista visas och blir aktiv
 
     def syncVolumeSelectorToViews(self):
         bg = self.backgroundVolume()
@@ -974,6 +990,10 @@ class BV4StrukturerWidget(ScriptedLoadableModuleWidget, VTKObservationMixin):
             self.jumpTo(name)
 
     def startPlacing(self, name, category):
+        self.observeViews()
+        bg = self.backgroundVolume()
+        if bg is not None and bg is not self.currentVolume():
+            self.volumeSelector.setCurrentNode(bg)
         if self.currentVolume() is None:
             self.syncVolumeSelectorToViews()
         if self.currentVolume() is None and self.volumeSelector.nodeCount() > 0:
