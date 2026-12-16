@@ -400,4 +400,4 @@ select v.klient, v.session, v.mottagen, m.key as modul,
 from public.val v, jsonb_each(v.punkter) m, jsonb_array_elements(m.value) p;
 revoke all on public.val_punkter from anon, authenticated;
 
-delete from public.val where session = 'test';  -- testraden från installationen
+delete from public.val where session in ('test', '../x');  -- testrader från installationen
